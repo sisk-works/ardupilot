@@ -29,6 +29,7 @@
 #include "AP_BattMonitor_AD7091R5.h"
 #include "AP_BattMonitor_Scripting.h"
 #include "AP_BattMonitor_TIBQ76952.h"
+#include "AP_BattMonitor_VESC.h"
 
 #include <AP_HAL/AP_HAL.h>
 
@@ -735,6 +736,11 @@ AP_BattMonitor::init()
                 drivers[instance] = NEW_NOTHROW AP_BattMonitor_Scripting(*this, state[instance], _params[instance]);
                 break;
 #endif // AP_BATTERY_SCRIPTING_ENABLED
+#if AP_BATTERY_VESC_ENABLED
+            case Type::VESC:
+                drivers[instance] = NEW_NOTHROW AP_BattMonitor_VESC(*this, state[instance], _params[instance]);
+                break;
+#endif // AP_BATTERY_VESC_ENABLED
 #if AP_BATTERY_INA3221_ENABLED
             case Type::INA3221:
                 drivers[instance] = NEW_NOTHROW AP_BattMonitor_INA3221(*this, state[instance], _params[instance]);

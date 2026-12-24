@@ -71,6 +71,7 @@ class AP_BattMonitor
     friend class AP_BattMonitor_FuelLevel_Analog;
     friend class AP_BattMonitor_Synthetic_Current;
     friend class AP_BattMonitor_Scripting;
+    friend class AP_BattMonitor_VESC;
 
 public:
 

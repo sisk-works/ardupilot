@@ -4,6 +4,7 @@
 #include <AP_ESC_Telem/AP_ESC_Telem_config.h>
 #include <AP_EFI/AP_EFI_config.h>
 #include <AP_Generator/AP_Generator_config.h>
+#include <AP_VESCCAN/AP_VESCCAN_config.h>
 #include <AP_Torqeedo/AP_Torqeedo_config.h>
 
 #ifndef AP_BATTERY_ENABLED
@@ -82,6 +83,10 @@
 
 #ifndef AP_BATTERY_TIBQ76952_ENABLED
 #define AP_BATTERY_TIBQ76952_ENABLED 0  // device must be specified in hwdef
+#endif
+
+#ifndef AP_BATTERY_VESC_ENABLED
+#define AP_BATTERY_VESC_ENABLED (AP_BATTERY_BACKEND_DEFAULT_ENABLED && AP_VESCCAN_ENABLED)
 #endif
 
 #ifndef AP_BATTERY_LTC2946_ENABLED
