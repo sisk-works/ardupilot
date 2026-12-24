@@ -87,6 +87,11 @@ protected:
     uint32_t _speed;
 
     /*
+     * Set the SPI mode if it is not set yet
+     */
+    bool _set_mode();
+
+    /*
      * Select device if using userspace CS
      */
     void _cs_assert();

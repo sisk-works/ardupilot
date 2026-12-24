@@ -87,7 +87,9 @@ public:
     Semaphore sem;
     int fd[MAX_SUBDEVS];
     uint16_t bus;
-    int16_t last_mode = -1;
+    // last mode set on each device. The kernel keeps the mode per device, not
+    // per bus
+    int16_t last_mode[MAX_SUBDEVS];
     uint8_t ref;
 };
 
@@ -95,6 +97,7 @@ SPIBus::SPIBus(uint16_t bus_)
     : bus(bus_)
 {
     memset(fd, -1, sizeof(fd));
+    memset(last_mode, -1, sizeof(last_mode));
 }
 
 SPIBus::~SPIBus()
@@ -173,6 +176,50 @@ bool SPIDevice::set_speed(AP_HAL::Device::Speed speed)
     return true;
 }
 
+/*
+  set the SPI mode of the device if it is not set yet
+ */
+bool SPIDevice::_set_mode()
+{
+    const int fd = _bus.fd[_desc.subdev];
+    int16_t &last_mode = _bus.last_mode[_desc.subdev];
+
+#if DEBUG
+    if (_desc.mode == last_mode) {
+        /*
+          the mode in the kernel is not tied to the file descriptor,
+          so there is a chance some other process has changed it since
+          we last used the bus. We want to report when this happens so
+          the user has a chance of figuring out when there is
+          conflicted use of the SPI bus. Unfortunately this costs us
+          an extra syscall per transfer.
+         */
+        uint8_t current_mode;
+        if (ioctl(fd, SPI_IOC_RD_MODE, &current_mode) < 0) {
+            hal.console->printf("SPIDevice: error on getting mode fd=%d (%s)\n",
+                                fd, strerror(errno));
+            last_mode = -1;
+        } else if (current_mode != last_mode) {
+            hal.console->printf("SPIDevice: bus mode conflict fd=%d mode=%u/%u\n",
+                                fd, (unsigned)last_mode, (unsigned)current_mode);
+            last_mode = -1;
+        }
+    }
+#endif
+
+    if (_desc.mode != last_mode) {
+        const int r = ioctl(fd, SPI_IOC_WR_MODE, &_desc.mode);
+        if (r < 0) {
+            hal.console->printf("SPIDevice: error on setting mode fd=%d (%s)\n",
+                                fd, strerror(errno));
+            return false;
+        }
+        last_mode = _desc.mode;
+    }
+
+    return true;
+}
+
 bool SPIDevice::transfer(const uint8_t *send, uint32_t send_len,
                          uint8_t *recv, uint32_t recv_len)
 {
@@ -206,42 +253,12 @@ bool SPIDevice::transfer(const uint8_t *send, uint32_t send_len,
         return false;
     }
 
-#if DEBUG
-    if (_desc.mode == _bus.last_mode) {
-        /*
-          the mode in the kernel is not tied to the file descriptor,
-          so there is a chance some other process has changed it since
-          we last used the bus. We want to report when this happens so
-          the user has a chance of figuring out when there is
-          conflicted use of the SPI bus. Unfortunately this costs us
-          an extra syscall per transfer.
-         */
-        uint8_t current_mode;
-        if (ioctl(fd, SPI_IOC_RD_MODE, &current_mode) < 0) {
-            hal.console->printf("SPIDevice: error on getting mode fd=%d (%s)\n",
-                                fd, strerror(errno));
-            _bus.last_mode = -1;
-        } else if (current_mode != _bus.last_mode) {
-            hal.console->printf("SPIDevice: bus mode conflict fd=%d mode=%u/%u\n",
-                                fd, (unsigned)_bus.last_mode, (unsigned)current_mode);
-            _bus.last_mode = -1;
-        }
-    }
-#endif
-
-    int r;
-    if (_desc.mode != _bus.last_mode) {
-        r = ioctl(fd, SPI_IOC_WR_MODE, &_desc.mode);
-        if (r < 0) {
-            hal.console->printf("SPIDevice: error on setting mode fd=%d (%s)\n",
-                                fd, strerror(errno));
-            return false;
-        }
-        _bus.last_mode = _desc.mode;
+    if (!_set_mode()) {
+        return false;
     }
 
     _cs_assert();
-    r = ioctl(fd, SPI_IOC_MESSAGE(nmsgs), &msgs);
+    int r = ioctl(fd, SPI_IOC_MESSAGE(nmsgs), &msgs);
     _cs_release();
 
     if (r == -1) {
@@ -271,15 +288,12 @@ bool SPIDevice::transfer_fullduplex(const uint8_t *send, uint8_t *recv,
     msgs[0].bits_per_word = _desc.bits_per_word;
     msgs[0].cs_change = 0;
 
-    int r = ioctl(fd, SPI_IOC_WR_MODE, &_desc.mode);
-    if (r < 0) {
-        hal.console->printf("SPIDevice: error on setting mode fd=%d (%s)\n",
-                            fd, strerror(errno));
+    if (!_set_mode()) {
         return false;
     }
 
     _cs_assert();
-    r = ioctl(fd, SPI_IOC_MESSAGE(1), &msgs);
+    int r = ioctl(fd, SPI_IOC_MESSAGE(1), &msgs);
     _cs_release();
 
     if (r == -1) {
