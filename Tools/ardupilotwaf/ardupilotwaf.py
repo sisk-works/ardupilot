@@ -24,6 +24,7 @@ COMMON_VEHICLE_DEPENDENT_CAN_LIBRARIES = [
     'AP_KDECAN',
     'AP_PiccoloCAN',
     'AP_PiccoloCAN/piccolo_protocol',
+    'AP_VESCCAN',
 ]
 
 COMMON_VEHICLE_DEPENDENT_LIBRARIES = [
@@ -31,6 +32,7 @@ COMMON_VEHICLE_DEPENDENT_LIBRARIES = [
     'AP_ADC',
     'AP_AHRS',
     'AP_Airspeed',
+    'AP_BackupControl',
     'AP_Baro',
     'AP_BattMonitor',
     'AP_BoardConfig',
