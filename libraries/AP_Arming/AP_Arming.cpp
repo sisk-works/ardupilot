@@ -58,6 +58,8 @@
 #include <AP_Vehicle/AP_Vehicle_Type.h>
 #include <AP_Scheduler/AP_Scheduler.h>
 #include <AP_KDECAN/AP_KDECAN.h>
+#include <AP_VESCCAN/AP_VESCCAN.h>
+#include <AP_BackupControl/AP_BackupControl.h>
 #include <AP_Vehicle/AP_Vehicle.h>
 #include <AP_ICEngine/AP_ICEngine.h>
 
@@ -1382,6 +1384,7 @@ bool AP_Arming::can_checks(bool report)
                 case AP_CAN::Protocol::Scripting:
                 case AP_CAN::Protocol::Scripting2:
                 case AP_CAN::Protocol::KDECAN:
+                case AP_CAN::Protocol::VESC:
 
                     break;
             }
@@ -1651,6 +1654,34 @@ bool AP_Arming::generator_checks(bool display_failure) const
 }
 #endif  // HAL_GENERATOR_ENABLED
 
+#if AP_VESCCAN_ENABLED
+// motor controllers and battery packs on the CAN bus
+bool AP_Arming::vesccan_checks(bool display_failure) const
+{
+    const AP_VESCCAN *vesccan = AP::vesccan();
+    char failure_msg[100] {};
+    if (vesccan != nullptr && !vesccan->pre_arm_check(failure_msg, sizeof(failure_msg))) {
+        check_failed(display_failure, "%s", failure_msg);
+        return false;
+    }
+    return true;
+}
+#endif  // AP_VESCCAN_ENABLED
+
+#if AP_BACKUPCONTROL_ENABLED
+// link to the IO processor, and the settings of its backup control
+bool AP_Arming::backupcontrol_checks(bool display_failure) const
+{
+    const AP_BackupControl *backupcontrol = AP::backupcontrol();
+    char failure_msg[100] {};
+    if (backupcontrol != nullptr && !backupcontrol->pre_arm_check(failure_msg, sizeof(failure_msg))) {
+        check_failed(display_failure, "%s", failure_msg);
+        return false;
+    }
+    return true;
+}
+#endif  // AP_BACKUPCONTROL_ENABLED
+
 #if AP_OPENDRONEID_ENABLED
 // OpenDroneID Checks
 bool AP_Arming::opendroneid_checks(bool display_failure)
@@ -1766,6 +1797,12 @@ bool AP_Arming::pre_arm_checks(bool report)
 #endif
 #if HAL_GENERATOR_ENABLED
         &  generator_checks(report)
+#endif
+#if AP_VESCCAN_ENABLED
+        &  vesccan_checks(report)
+#endif
+#if AP_BACKUPCONTROL_ENABLED
+        &  backupcontrol_checks(report)
 #endif
 #if HAL_PROXIMITY_ENABLED
         &  proximity_checks(report)

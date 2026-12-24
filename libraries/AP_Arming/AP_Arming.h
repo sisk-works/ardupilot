@@ -255,6 +255,10 @@ protected:
 
     bool generator_checks(bool report) const;
 
+    bool vesccan_checks(bool display_failure) const;
+
+    bool backupcontrol_checks(bool display_failure) const;
+
     bool opendroneid_checks(bool display_failure);
     
     bool serial_protocol_checks(bool display_failure);
