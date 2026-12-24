@@ -72,6 +72,9 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
         _connected = _device->open();
         if (_connected) {
             _device->set_blocking(false);
+            if (_have_flow_control) {
+                _device->set_flow_control(_flow_control);
+            }
         }
     }
     _initialised = false;

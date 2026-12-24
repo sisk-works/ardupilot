@@ -95,8 +95,16 @@ protected:
     void _configure_parity(uint8_t v) override;
     void _set_flow_control(enum flow_control flow_control_setting) override
     {
-        _device->set_flow_control(flow_control_setting);
+        _flow_control = flow_control_setting;
+        _have_flow_control = true;
+        if (_connected) {
+            _device->set_flow_control(flow_control_setting);
+        }
     }
+
+    // the setting can come before _begin() opens the device
+    enum flow_control _flow_control;
+    bool _have_flow_control;
 };
 
 }

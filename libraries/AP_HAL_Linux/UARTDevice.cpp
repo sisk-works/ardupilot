@@ -137,10 +137,8 @@ void UARTDevice::set_speed(uint32_t baudrate)
 
 void UARTDevice::set_flow_control(AP_HAL::UARTDriver::flow_control flow_control_setting)
 {
-    if (_flow_control == flow_control_setting) {
-        return;
-    }
-
+    // no test for the old value: the device can have the setting of the last
+    // program that used it
     struct termios2 t = { 0 };
 
     if (ioctl(_fd, TCGETS2, &t) != 0) {
