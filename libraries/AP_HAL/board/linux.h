@@ -26,7 +26,9 @@
 #endif
 
 #define HAL_HAVE_BOARD_VOLTAGE 1
+#ifndef HAL_HAVE_SAFETY_SWITCH
 #define HAL_HAVE_SAFETY_SWITCH 0
+#endif
 
 
 #ifndef HAL_HAVE_SERVO_VOLTAGE
@@ -149,4 +151,20 @@
 
 #ifndef HAL_LINUX_SERIALLED_ENABLED
 #define HAL_LINUX_SERIALLED_ENABLED 0
+#endif
+
+// Rust code of the Linux HAL, see libraries/AP_HAL_Linux/rust. This is set by
+// the build system with --enable-linux-rust or "env AP_LINUX_RUST 1" in hwdef.dat
+#ifndef AP_LINUX_RUST_ENABLED
+#define AP_LINUX_RUST_ENABLED 0
+#endif
+
+// statistics of the real-time loops and a sign of life for a watchdog program
+#ifndef HAL_LINUX_RT_STATS_ENABLED
+#define HAL_LINUX_RT_STATS_ENABLED AP_LINUX_RUST_ENABLED
+#endif
+
+// SPI link to an IO processor
+#ifndef HAL_LINUX_IOLINK_ENABLED
+#define HAL_LINUX_IOLINK_ENABLED 0
 #endif
