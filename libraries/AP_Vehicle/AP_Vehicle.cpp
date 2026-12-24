@@ -300,6 +300,18 @@ const AP_Param::GroupInfo AP_Vehicle::var_info[] = {
     AP_SUBGROUPINFO(beacon, "BCN", 33, AP_Vehicle, AP_Beacon),
 #endif  // AP_BEACON_ENABLED
 
+#if AP_VESCCAN_ENABLED
+    // @Group: VESC_
+    // @Path: ../AP_VESCCAN/AP_VESCCAN.cpp
+    AP_SUBGROUPINFO(vesccan, "VESC_", 34, AP_Vehicle, AP_VESCCAN),
+#endif
+
+#if AP_BACKUPCONTROL_ENABLED
+    // @Group: BKUP_
+    // @Path: ../AP_BackupControl/AP_BackupControl.cpp
+    AP_SUBGROUPINFO(backupcontrol, "BKUP_", 35, AP_Vehicle, AP_BackupControl),
+#endif
+
     AP_GROUPEND
 };
 
@@ -531,6 +543,10 @@ void AP_Vehicle::setup()
     kdecan.init();
 #endif
 
+#if AP_VESCCAN_ENABLED
+    vesccan.init();
+#endif
+
 #if AP_AIS_ENABLED
     ais.init();
 #endif
@@ -696,6 +712,9 @@ const AP_Scheduler::Task AP_Vehicle::scheduler_tasks[] = {
 #endif
 #if AP_NETWORKING_ENABLED
     SCHED_TASK_CLASS(AP_Networking, &vehicle.networking,    update,                   10,  50, 238),
+#endif
+#if AP_BACKUPCONTROL_ENABLED
+    SCHED_TASK_CLASS(AP_BackupControl, &vehicle.backupcontrol, update,               100, 100, 238),
 #endif
 #if AP_RPM_ENABLED
     SCHED_TASK_CLASS(AP_RPM, &vehicle.rpm_sensor, update,                             50, 100, 239),
