@@ -37,6 +37,13 @@ define HAL_HAVE_SERVO_VOLTAGE 1
 define HAL_HAVE_IMU_HEATER 1
 define HAL_IMU_TEMP_DEFAULT 45
 
+# RTS/CTS on TELEM1 and TELEM2, off by default for radios without these pins
+define AP_FEATURE_RTSCTS 1
+define HAL_HAVE_RTSCTS_SERIAL1 1
+define HAL_HAVE_RTSCTS_SERIAL2 1
+define BOARD_SER1_RTSCTS_DEFAULT 0
+define BOARD_SER2_RTSCTS_DEFAULT 0
+
 # CAN through SocketCAN: can0 is DroneCAN, can1 is for the motor controllers.
 # The operating system sets the bit rates
 env WITH_CAN 1
