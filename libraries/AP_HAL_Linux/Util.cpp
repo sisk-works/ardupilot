@@ -149,7 +149,7 @@ bool Util::get_system_id_unformatted(uint8_t buf[], uint8_t &len)
             continue;
         }
         len = ret;
-        char *p = strchr(cbuf, '\n');
+        char *p = (char *)memchr(cbuf, '\n', len);
         if (p) {
             *p = 0;
         }
