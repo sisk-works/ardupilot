@@ -43,12 +43,13 @@ void RTStats::init()
     }
     ap_beat_init(&beat);
     open_heartbeat();
-    hal.scheduler->register_io_process(FUNCTOR_BIND_MEMBER(&RTStats::io_update, void));
 
     struct rusage ru {};
     getrusage(RUSAGE_SELF, &ru);
     start_minor_faults = ru.ru_minflt;
     start_major_faults = ru.ru_majflt;
+
+    hal.scheduler->register_io_process(FUNCTOR_BIND_MEMBER(&RTStats::io_update, void));
 }
 
 /*
@@ -151,13 +152,12 @@ void RTStats::io_update()
 
     struct rusage ru {};
     getrusage(RUSAGE_SELF, &ru);
-    minor_faults = ru.ru_minflt - start_minor_faults;
-    major_faults = ru.ru_majflt - start_major_faults;
+    uint32_t rss_kB = 0;
     FILE *f = fopen("/proc/self/statm", "re");
     if (f != nullptr) {
         unsigned long size = 0, resident = 0;
         if (fscanf(f, "%lu %lu", &size, &resident) == 2) {
-            resident_kB = resident * (sysconf(_SC_PAGESIZE) / 1024);
+            rss_kB = resident * (sysconf(_SC_PAGESIZE) / 1024);
         }
         fclose(f);
     }
@@ -171,6 +171,9 @@ void RTStats::io_update()
             loop.run_max_us = MAX(loop.run_max_us, loop.last.run_max_us);
             loop.skipped += loop.last.skipped;
         }
+        minor_faults = ru.ru_minflt - start_minor_faults;
+        major_faults = ru.ru_majflt - start_major_faults;
+        resident_kB = rss_kB;
     }
     write_log();
 }

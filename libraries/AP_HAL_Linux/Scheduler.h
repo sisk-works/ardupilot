@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <pthread.h>
 
 #include "AP_HAL_Linux.h"
@@ -90,11 +91,12 @@ private:
     pthread_barrier_t _initialized_barrier;
 
     AP_HAL::MemberProc _timer_proc[LINUX_SCHEDULER_MAX_TIMER_PROCS];
-    uint8_t _num_timer_procs;
+    // the thread that runs them must see a new process before the new number
+    std::atomic<uint8_t> _num_timer_procs;
     volatile bool _in_timer_proc;
 
     AP_HAL::MemberProc _io_proc[LINUX_SCHEDULER_MAX_IO_PROCS];
-    uint8_t _num_io_procs;
+    std::atomic<uint8_t> _num_io_procs;
 
     // calculates an integer to be used as the priority for a
     // newly-created thread

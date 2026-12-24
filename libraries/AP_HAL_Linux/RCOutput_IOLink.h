@@ -4,6 +4,8 @@
 
 #if HAL_LINUX_IOLINK_ENABLED
 
+#include <atomic>
+
 #include "AP_HAL_Linux.h"
 
 namespace Linux {
@@ -33,11 +35,12 @@ private:
     static constexpr uint8_t NUM_CHANNELS = 16;
     static constexpr uint8_t GROUP_SIZE = 4;
 
-    uint16_t period[NUM_CHANNELS];
-    uint16_t freq[NUM_CHANNELS / GROUP_SIZE] {50, 50, 50, 50};
-    uint16_t enabled_mask;
-    uint16_t changed_mask;
-    bool corked;
+    // the failsafe of the vehicle also writes outputs, from the timer thread
+    std::atomic<uint16_t> period[NUM_CHANNELS];
+    std::atomic<uint16_t> freq[NUM_CHANNELS / GROUP_SIZE] {{50}, {50}, {50}, {50}};
+    std::atomic<uint16_t> enabled_mask;
+    std::atomic<uint16_t> changed_mask;
+    std::atomic<bool> corked;
 };
 
 }

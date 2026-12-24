@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <pthread.h>
 #include <inttypes.h>
 #include <stdlib.h>
@@ -65,7 +66,7 @@ protected:
 
     task_t _task;
     bool _started = false;
-    bool _should_exit = false;
+    std::atomic<bool> _should_exit {false};
     bool _auto_free = false;
     pthread_t _ctx = 0;
 

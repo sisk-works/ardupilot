@@ -25,13 +25,13 @@ void RCOutput_IOLink::set_freq(uint32_t chmask, uint16_t freq_hz)
 
 uint16_t RCOutput_IOLink::get_freq(uint8_t ch)
 {
-    return ch < NUM_CHANNELS ? freq[ch / GROUP_SIZE] : 0;
+    return ch < NUM_CHANNELS ? freq[ch / GROUP_SIZE].load() : 0;
 }
 
 void RCOutput_IOLink::send(uint8_t ch)
 {
     const bool enabled = enabled_mask & (1U << ch);
-    IOLink::get().set_servo(ch, enabled ? period[ch] : 0);
+    IOLink::get().set_servo(ch, enabled ? period[ch].load() : 0);
 }
 
 void RCOutput_IOLink::enable_ch(uint8_t ch)
@@ -65,7 +65,7 @@ void RCOutput_IOLink::write(uint8_t ch, uint16_t period_us)
 
 uint16_t RCOutput_IOLink::read(uint8_t ch)
 {
-    return ch < NUM_CHANNELS ? period[ch] : 0;
+    return ch < NUM_CHANNELS ? period[ch].load() : 0;
 }
 
 void RCOutput_IOLink::read(uint16_t *period_us, uint8_t len)
@@ -83,12 +83,12 @@ void RCOutput_IOLink::cork()
 void RCOutput_IOLink::push()
 {
     corked = false;
+    const uint16_t changed = changed_mask.exchange(0);
     for (uint8_t ch=0; ch<NUM_CHANNELS; ch++) {
-        if (changed_mask & (1U << ch)) {
+        if (changed & (1U << ch)) {
             send(ch);
         }
     }
-    changed_mask = 0;
 }
 
 bool RCOutput_IOLink::force_safety_on()
