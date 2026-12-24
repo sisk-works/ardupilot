@@ -33,6 +33,7 @@
 #include <AP_Logger/AP_Logger.h>
 #include <AP_OpticalFlow/AP_OpticalFlow.h>
 #include <AP_Vehicle/AP_Vehicle.h>
+#include <AP_VESCCAN/AP_VESCCAN.h>
 #include <AP_RangeFinder/AP_RangeFinder.h>
 #include <AP_RangeFinder/AP_RangeFinder_Backend.h>
 #include <AP_Airspeed/AP_Airspeed.h>
@@ -5123,6 +5124,25 @@ MAV_RESULT GCS_MAVLINK::handle_command_battery_reset(const mavlink_command_int_t
 }
 #endif
 
+#if AP_VESCCAN_ENABLED
+/*
+  release a battery pack on the VESC bus. param1 is the CAN ID of the pack,
+  param2 is a code against a mistake
+ */
+MAV_RESULT GCS_MAVLINK::handle_command_release_pack(const mavlink_command_int_t &packet)
+{
+    const float code = 0x52AD;
+    auto *vesccan = AP::vesccan();
+    if (vesccan == nullptr) {
+        return MAV_RESULT_UNSUPPORTED;
+    }
+    if (!is_equal(packet.param2, code) || packet.param1 < 0 || packet.param1 > 253) {
+        return MAV_RESULT_DENIED;
+    }
+    return vesccan->release_pack(packet.param1) ? MAV_RESULT_ACCEPTED : MAV_RESULT_FAILED;
+}
+#endif
+
 #if AP_MAVLINK_MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES_ENABLED
 MAV_RESULT GCS_MAVLINK::handle_command_request_autopilot_capabilities(const mavlink_command_int_t &packet)
 {
@@ -5793,6 +5813,11 @@ MAV_RESULT GCS_MAVLINK::handle_command_int_packet(const mavlink_command_int_t &p
 #if AP_BATTERY_ENABLED
     case MAV_CMD_BATTERY_RESET:
         return handle_command_battery_reset(packet);
+#endif
+
+#if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_1:
+        return handle_command_release_pack(packet);
 #endif
 
 #if AP_MAVLINKCAN_ENABLED

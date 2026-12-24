@@ -749,6 +749,7 @@ protected:
     MAV_RESULT handle_command_do_jump_tag(const mavlink_command_int_t &packet);
 #endif
     MAV_RESULT handle_command_battery_reset(const mavlink_command_int_t &packet);
+    MAV_RESULT handle_command_release_pack(const mavlink_command_int_t &packet);
     void handle_command_long(const mavlink_message_t &msg);
     MAV_RESULT handle_command_accelcal_vehicle_pos(const mavlink_command_int_t &packet);
 
