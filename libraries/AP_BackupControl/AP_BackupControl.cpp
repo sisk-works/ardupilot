@@ -22,6 +22,7 @@
 #include <AP_Math/AP_Math.h>
 #include <AP_RCMapper/AP_RCMapper.h>
 #include <AP_VESCCAN/AP_VESCCAN.h>
+#include <AP_Vehicle/AP_Vehicle_Type.h>
 #include <GCS_MAVLink/GCS.h>
 #include <RC_Channel/RC_Channel.h>
 #include <SRV_Channel/SRV_Channel.h>
@@ -32,6 +33,10 @@ extern const AP_HAL::HAL &hal;
 #ifndef HAL_IOLINK_IMU_ROTATION
 #define HAL_IOLINK_IMU_ROTATION ROTATION_NONE
 #endif
+
+// the other vehicles do not link AP_AdvancedFailsafe
+#define BACKUP_HAVE_AFS (AP_ADVANCEDFAILSAFE_ENABLED && \
+                         (APM_BUILD_TYPE(APM_BUILD_ArduPlane) || APM_BUILD_COPTER_OR_HELI || APM_BUILD_TYPE(APM_BUILD_Rover)))
 
 // index of each setting, see AP_HAL_Linux/rust/io-link/src/params.rs
 enum Setting : uint8_t {
@@ -402,7 +407,7 @@ void AP_BackupControl::update()
     if (link.heater_target() >= 0) {
         flags |= AP_LINK_HEATER_ENABLE;
     }
-#if AP_ADVANCEDFAILSAFE_ENABLED
+#if BACKUP_HAVE_AFS
     AP_AdvancedFailsafe *afs = AP::advancedfailsafe();
     if (afs != nullptr && afs->should_crash_vehicle()) {
         flags |= AP_LINK_FLIGHT_TERMINATION;
