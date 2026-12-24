@@ -14,6 +14,7 @@
 #include <AP_HAL_Linux/CANSocketIface.h>
 
 #include <algorithm>
+#include <alloca.h>
 #include <atomic>
 #include <fcntl.h>
 #include <pthread.h>
@@ -262,6 +263,26 @@ public:
 
 static BenchClockStep clock_step;
 
+/*
+  first use of a deep stack in the main thread
+ */
+static void __attribute__((noinline)) bench_stack()
+{
+    struct rusage before, after;
+    const uint32_t size = 200000;
+    getrusage(RUSAGE_SELF, &before);
+    const uint64_t t0 = now_us();
+    volatile uint8_t *stack = (volatile uint8_t *)alloca(size);
+    for (int32_t i=size-1; i>=0; i-=1024) {
+        stack[i] = 0;
+    }
+    uint32_t dt = now_us() - t0;
+    getrusage(RUSAGE_SELF, &after);
+    report("first use of 200kB stack", &dt, 1);
+    printf("%-24s minor=%ld major=%ld\n", "page faults",
+           after.ru_minflt - before.ru_minflt, after.ru_majflt - before.ru_majflt);
+}
+
 #if HAL_NUM_CAN_IFACES
 /*
   a CAN reader as in CANSensor::loop(). A second interface object on the same
@@ -331,6 +352,8 @@ void loop()
     const bool root = geteuid() == 0;
     printf("RTBench: %s\n", root ? "real-time threads" : "no root, threads are not real-time");
 
+    bench_stack();
+
     periodic.set_rate(1000);
     periodic.start("bench", SCHED_FIFO, 15);
     while (periodic.count < BenchPeriodic::N) {
@@ -349,9 +372,6 @@ void loop()
     static BenchCAN can;
     can.run();
 #endif
-    struct rusage ru;
-    getrusage(RUSAGE_SELF, &ru);
-    printf("%-24s minor=%ld major=%ld\n", "page faults", ru.ru_minflt, ru.ru_majflt);
     fflush(stdout);
     _exit(0);
 }
