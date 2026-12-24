@@ -12,7 +12,7 @@
 
 use crate::age;
 use crate::link::Shared;
-use core::sync::atomic::{AtomicU32, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
 use io_link::frame::from_io_flags;
 use io_link::params::{self, save_state, PARAM_COUNT};
 use io_link::{ConfigOp, FromIo};
@@ -58,6 +58,8 @@ impl SyncState {
 #[derive(Debug)]
 pub struct Table {
     values: [AtomicU32; PARAM_COUNT],
+    /// A value changed after the last commit
+    changed: AtomicBool,
     /// Changes when the set changed, 0 = no set
     generation: AtomicU32,
 }
@@ -72,7 +74,7 @@ const fn default_bits(index: usize) -> u32 {
 
 impl Default for Table {
     fn default() -> Self {
-        Self { values: core::array::from_fn(|index| AtomicU32::new(default_bits(index))), generation: AtomicU32::new(0) }
+        Self { values: core::array::from_fn(|index| AtomicU32::new(default_bits(index))), changed: AtomicBool::new(true), generation: AtomicU32::new(0) }
     }
 }
 
@@ -84,13 +86,18 @@ impl Table {
             return false;
         }
         if let Some(place) = self.values.get(usize::from(index)) {
-            place.store(value.to_bits(), Relaxed);
+            if place.swap(value.to_bits(), Relaxed) != value.to_bits() {
+                self.changed.store(true, Relaxed);
+            }
         }
         true
     }
 
-    /// The set is complete. Call it only when a value changed.
+    /// The set is complete. The work starts only when a value changed.
     pub fn commit(&self) {
+        if !self.changed.swap(false, Relaxed) {
+            return;
+        }
         let next = self.generation.load(Relaxed).wrapping_add(1).max(1);
         self.generation.store(next, Release);
     }

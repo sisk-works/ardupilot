@@ -5,6 +5,7 @@
 //! - [`sync`]: writes the backup parameters and checks them
 //! - [`safety`]: safety state of the outputs
 //! - [`motors`]: timing of motor commands, and who may send them
+//! - [`clock`]: time of samples that the IO processor took
 //! - [`stats`]: how late a loop runs
 //! - [`beat`]: sign of life for a watchdog program
 //!
@@ -16,6 +17,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::arithmetic_side_effects))]
 
 pub mod beat;
+pub mod clock;
 pub mod link;
 pub mod motors;
 pub mod safety;

@@ -128,7 +128,7 @@ impl Shared {
         self.table.set(index, value)
     }
 
-    /// The parameters are complete. Call it only when one changed.
+    /// The parameters are complete. The link writes them when one changed.
     pub fn table_commit(&self) {
         self.table.commit();
     }

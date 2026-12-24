@@ -8,6 +8,7 @@
 use core::mem::{align_of, size_of};
 use core::sync::atomic::{AtomicU64, Ordering};
 use flight_core::beat::{self, Beat};
+use flight_core::clock::SampleClock;
 use flight_core::link::{Runner, Shared, Status};
 use flight_core::motors::{Link, Mode, Motors};
 use flight_core::stats::{Report, Stat};
@@ -49,6 +50,9 @@ impl Kind for Motors {
 impl Kind for Beat {
     const MAGIC: u64 = 0x4150_4C49_4E4B_0004;
 }
+impl Kind for SampleClock {
+    const MAGIC: u64 = 0x4150_4C49_4E4B_0005;
+}
 
 macro_rules! memory {
     ($name:ident, $words:expr, $inner:ty) => {
@@ -65,6 +69,7 @@ memory!(ApLink, 128, Shared);
 memory!(ApLinkRunner, 16, Runner);
 memory!(ApMotors, 20, Motors);
 memory!(ApBeat, 8, Beat);
+memory!(ApClock, 4, SampleClock);
 
 /// # Safety
 /// `p` is null or points to memory for an `Object<T>` that no other thread uses.
@@ -318,6 +323,26 @@ pub unsafe extern "C" fn ap_link_accept(p: *const ApLink, runner: *mut ApLinkRun
         (Some(link), Some(runner), Some(rx)) => runner.accept(link, rx, now_us) == flight_core::link::Answer::New,
         _ => false,
     }
+}
+
+/// # Safety
+/// `p` is null or points to memory for an `ApClock` that no other thread uses.
+#[no_mangle]
+pub unsafe extern "C" fn ap_clock_init(p: *mut ApClock) -> bool {
+    // SAFETY: the type fits, the rest is the condition of this function.
+    unsafe { init::<SampleClock>(p.cast()) }
+}
+
+/// The local time of a sample from the IO processor. False when the sample is not new.
+///
+/// # Safety
+/// `p` is null or points to an `ApClock` of this thread, `out` is null or points to a `u64`.
+#[no_mangle]
+pub unsafe extern "C" fn ap_clock_sample(p: *mut ApClock, stamp_us: u32, now_us: u64, out: *mut u64) -> bool {
+    // SAFETY: condition of this function.
+    let time = unsafe { unique::<SampleClock>(p.cast()) }.and_then(|clock| clock.sample(stamp_us, now_us));
+    // SAFETY: condition of this function.
+    unsafe { put(out, time) }
 }
 
 // Motor commands

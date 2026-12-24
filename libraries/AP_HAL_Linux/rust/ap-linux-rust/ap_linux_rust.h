@@ -105,7 +105,8 @@ void ap_link_set_attitude(const ap_link *link, float w, float x, float y, float 
 // without this call for 100ms while armed the link sends no valid frame, and
 // the IO processor takes control 50ms later
 void ap_link_main_loop_ran(const ap_link *link, uint64_t now_us);
-// parameters for the backup control. commit starts to write them
+// parameters for the backup control. set gives false when the value is not
+// permitted. commit writes them to the IO processor when one of them changed
 bool ap_link_param_set(const ap_link *link, uint8_t index, float value);
 void ap_link_param_commit(const ap_link *link);
 // false when there is no data of the last 50ms
@@ -114,6 +115,13 @@ bool ap_link_get_status(const ap_link *link, uint64_t now_us, ap_link_status *ou
 // for the link thread, each millisecond. accept gives true when there is new data
 bool ap_link_prepare(const ap_link *link, ap_link_runner *runner, uint64_t now_us, uint8_t (*tx)[AP_LINK_FRAME_LEN]);
 bool ap_link_accept(const ap_link *link, ap_link_runner *runner, uint64_t now_us, const uint8_t (*rx)[AP_LINK_FRAME_LEN]);
+
+// local time of the samples of a sensor on the IO processor. For one thread
+typedef struct { uint64_t words[4]; } ap_clock;
+
+bool ap_clock_init(ap_clock *c);
+// false when it is the same sample as before
+bool ap_clock_sample(ap_clock *c, uint32_t stamp_us, uint64_t now_us, uint64_t *out);
 
 /*
   motor commands. The main loop sets them, the CAN thread sends them

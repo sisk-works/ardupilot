@@ -130,6 +130,11 @@ fn parameters_are_written_checked_and_saved() {
         commit(&mut b, 1510.0);
         let s = b.shared.status(b.now);
         assert_eq!((s.sync_state, s.saved, b.io.writes), (SyncState::Ready, true, 2));
+        // the same values again are no work
+        assert!(b.shared.table_set(params::SERVO_BASE + 2, 1510.0));
+        b.shared.table_commit();
+        b.run(1, |_| false);
+        assert_eq!(b.shared.status(b.now).sync_state, SyncState::Ready);
     }
 }
 
