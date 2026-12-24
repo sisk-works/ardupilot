@@ -169,7 +169,8 @@ float AP_VESCCAN::throttle(uint8_t channel) const
 
 void AP_VESCCAN::update()
 {
-    if (_driver == nullptr) {
+    auto *driver = _driver.load();
+    if (driver == nullptr) {
         return;
     }
     float values[MAX_MOTORS];
@@ -178,19 +179,20 @@ void AP_VESCCAN::update()
     }
     const bool armed = hal.util->get_soft_armed() &&
                        hal.util->safety_switch_state() != AP_HAL::Util::SAFETY_DISARMED;
-    _driver->set_throttle(values, _num_motors, armed);
+    driver->set_throttle(values, _num_motors, armed);
 }
 
 bool AP_VESCCAN::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
 {
-    if (_driver == nullptr) {
+    auto *driver = _driver.load();
+    if (driver == nullptr) {
         if (_motor_mask != 0) {
             hal.util->snprintf(failure_msg, failure_msg_len, "VESC: no CAN port has the protocol");
             return false;
         }
         return true;
     }
-    if (_driver->release_active()) {
+    if (driver->release_active()) {
         hal.util->snprintf(failure_msg, failure_msg_len, "VESC: a battery pack is being released");
         return false;
     }
@@ -201,13 +203,13 @@ bool AP_VESCCAN::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
         hal.util->snprintf(failure_msg, failure_msg_len, "VESC: set VESC_SCALE");
         return false;
     }
-    if (_driver->sender() == AP_MOTORS_WAIT) {
+    if (driver->sender() == AP_MOTORS_WAIT) {
         hal.util->snprintf(failure_msg, failure_msg_len, "VESC: another node commands the motors");
         return false;
     }
     for (uint8_t i=0; i<_num_motors; i++) {
         vesc_motor m;
-        if (!_driver->motor(motor_id(i), m) || m.age_status > MOTOR_SILENT_MS) {
+        if (!driver->motor(motor_id(i), m) || m.age_status > MOTOR_SILENT_MS) {
             hal.util->snprintf(failure_msg, failure_msg_len, "VESC: motor %u (ID %u) is silent",
                                unsigned(i + 1), unsigned(motor_id(i)));
             return false;
@@ -218,7 +220,8 @@ bool AP_VESCCAN::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
 
 bool AP_VESCCAN::release_pack(uint8_t id)
 {
-    if (_driver == nullptr) {
+    auto *driver = _driver.load();
+    if (driver == nullptr) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: no VESC bus", unsigned(id));
         return false;
     }
@@ -226,7 +229,7 @@ bool AP_VESCCAN::release_pack(uint8_t id)
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: no release when armed", unsigned(id));
         return false;
     }
-    if (!_driver->release_pack(id)) {
+    if (!driver->release_pack(id)) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: release refused, no other pack", unsigned(id));
         return false;
     }

@@ -26,6 +26,7 @@
 #include <AP_HAL_Linux/rust/ap-linux-rust/ap_linux_rust.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Param/AP_Param.h>
+#include <atomic>
 
 class AP_VESCCAN;
 
@@ -104,8 +105,8 @@ public:
     float command_scale() const { return _scale; }
 
     // battery packs. id is the CAN ID
-    bool pack(uint8_t id, vesc_pack &p) const { return _driver != nullptr && _driver->pack(id, p); }
-    bool total(vesc_total &t) const { return _driver != nullptr && _driver->total(t); }
+    bool pack(uint8_t id, vesc_pack &p) const { auto *d = _driver.load(); return d != nullptr && d->pack(id, p); }
+    bool total(vesc_total &t) const { auto *d = _driver.load(); return d != nullptr && d->total(t); }
 
     // switch off a pack so that a person can remove it
     bool release_pack(uint8_t id);
@@ -132,7 +133,9 @@ private:
     uint8_t _num_motors;
     uint8_t _first_id;
     uint8_t _channel[MAX_MOTORS];
-    AP_VESCCAN_Driver *_driver;
+    // the failsafe of the vehicle calls update() from the timer thread, so the
+    // other variables are ready before this pointer
+    std::atomic<AP_VESCCAN_Driver *> _driver;
 };
 
 namespace AP {
