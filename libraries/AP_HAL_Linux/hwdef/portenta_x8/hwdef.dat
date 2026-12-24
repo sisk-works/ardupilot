@@ -16,6 +16,10 @@ LINUX_SPIDEV "iolink"   1   1      SPI_MODE_0 8   SPI_CS_KERNEL 20*MHZ 20*MHZ
 IMU Invensensev3 SPI:icm45686 ROTATION_NONE
 IMU Invensensev3 SPI:icm42688 ROTATION_NONE
 
+# IMU of the IO processor. The backup control uses the same rotation
+define HAL_IOLINK_IMU_ROTATION ROTATION_NONE
+IMU IOLink HAL_IOLINK_IMU_ROTATION
+
 # I2C. i2c-2 is I2C3 (on the carrier), i2c-3 is I2C4 (connector)
 define HAL_LINUX_I2C_INTERNAL_BUS_MASK (1 << 2)
 define HAL_LINUX_I2C_EXTERNAL_BUS_MASK (1 << 3)
