@@ -92,6 +92,11 @@ public:
         _toneAlarm.set_buzzer_tone(frequency, volume, duration_ms);
     }
 
+#if HAL_LINUX_IOLINK_ENABLED
+    // the switch of the IO processor
+    enum safety_state safety_switch_state() override;
+#endif
+
 #if HAL_LINUX_RT_STATS_ENABLED
     void timer_info(ExpandingString &str) override;
 #endif

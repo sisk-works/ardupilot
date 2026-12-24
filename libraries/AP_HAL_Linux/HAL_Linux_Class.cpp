@@ -14,12 +14,15 @@
 
 #include "AnalogIn_ADS1115.h"
 #include "AnalogIn_IIO.h"
+#include "AnalogIn_IOLink.h"
 #include "AnalogIn_Navio2.h"
 #include "GPIO.h"
 #include "I2CDevice.h"
+#include "IOLink.h"
 #include "OpticalFlow_Onboard.h"
 #include "RCInput.h"
 #include "RCInput_AioPRU.h"
+#include "RCInput_IOLink.h"
 #include "RCInput_PRU.h"
 #include "RCInput_RPI.h"
 #include "RCInput_UDP.h"
@@ -30,6 +33,7 @@
 #include "RCOutput_AioPRU_PB2.h"
 #include "RCOutput_Bebop.h"
 #include "RCOutput_Disco.h"
+#include "RCOutput_IOLink.h"
 #include "RCOutput_Multi.h"
 #include "RCOutput_PCA9685.h"
 #include "RCOutput_PRU.h"
@@ -120,6 +124,8 @@ static AnalogIn_IIO analogIn;
 #elif CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_NAVIO2 || \
       CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_EDGE
 static AnalogIn_Navio2 analogIn;
+#elif HAL_LINUX_IOLINK_ENABLED
+static AnalogIn_IOLink analogIn;
 #else
 static Empty::AnalogIn analogIn;
 #endif
@@ -178,6 +184,8 @@ static RCInput_RCProtocol rcinDriver{"/dev/ttyAMA0", NULL};
 // this is needed to allow for RC input using SERIALn_PROTOCOL=23. No fd is opened
 // in the linux driver and instead user needs to provide a uart via SERIALn_PROTOCOL
 static RCInput_RCProtocol rcinDriver{nullptr, nullptr};
+#elif HAL_LINUX_IOLINK_ENABLED
+static RCInput_IOLink rcinDriver;
 #else
 static RCInput rcinDriver;
 #endif
@@ -229,6 +237,8 @@ static RCOutput_Multi rcoutDriver{2, &rcoutPcaDriver, &rcoutSysfsDriver};
 static RCOutput_Sysfs rcoutDriver(0, 0, 7);
 #elif CONFIG_HAL_BOARD_SUBTYPE == HAL_BOARD_SUBTYPE_LINUX_RPI
 static RCOutput_RPI rcoutDriver;
+#elif HAL_LINUX_IOLINK_ENABLED
+static RCOutput_IOLink rcoutDriver;
 #else
 static Empty::RCOutput rcoutDriver;
 #endif
@@ -471,11 +481,21 @@ void HAL_Linux::run(int argc, char* const argv[], Callbacks* callbacks) const
 
     while (!_should_exit) {
         callbacks->loop();
+#if HAL_LINUX_IOLINK_ENABLED
+        IOLink::get().main_loop_ran();
+#endif
 #if HAL_LINUX_RT_STATS_ENABLED
         RTStats::get().main_loop_ran();
 #endif
     }
 
+#if HAL_LINUX_IOLINK_ENABLED
+    if (utilInstance.get_soft_armed()) {
+        // no more frames: the IO processor takes control when that is
+        // permitted, if not it stops the outputs
+        IOLink::get().stop();
+    }
+#endif
     // At least try to stop all PWM before shutting down
     rcout->force_safety_on();
     rcin->teardown();
