@@ -114,7 +114,7 @@ bool CANSensor::add_interface(AP_HAL::CANIface* can_iface)
     return true;
 }
 
-bool CANSensor::write_frame(AP_HAL::CANFrame &out_frame, const uint32_t timeout_us)
+bool CANSensor::write_frame(AP_HAL::CANFrame &out_frame, const uint32_t timeout_us, const uint32_t deadline_us)
 {
     if (!_initialized) {
         return false;
@@ -131,7 +131,7 @@ bool CANSensor::write_frame(AP_HAL::CANFrame &out_frame, const uint32_t timeout_
         return false;
     }
 
-    uint64_t deadline = AP_HAL::micros64() + 2000000;
+    uint64_t deadline = AP_HAL::micros64() + deadline_us;
     return (_can_iface->send(out_frame, deadline, AP_HAL::CANIface::AbortOnError) == 1);
 }
 

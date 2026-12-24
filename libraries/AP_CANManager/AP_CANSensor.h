@@ -42,8 +42,8 @@ public:
     // handler for incoming frames
     virtual void handle_frame(AP_HAL::CANFrame &frame) = 0;
 
-    // handler for outgoing frames
-    bool write_frame(AP_HAL::CANFrame &out_frame, const uint32_t timeout_us);
+    // handler for outgoing frames. A frame that is not on the bus after deadline_us is discarded
+    bool write_frame(AP_HAL::CANFrame &out_frame, const uint32_t timeout_us, const uint32_t deadline_us = 2000000);
 
 #if !HAL_CANMANAGER_ENABLED
     static void set_periph(const uint8_t i, const AP_CAN::Protocol protocol, AP_HAL::CANIface* iface) {
