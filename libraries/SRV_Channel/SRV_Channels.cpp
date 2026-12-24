@@ -25,6 +25,7 @@
 #include "SRV_Channel.h"
 #include <AP_Logger/AP_Logger.h>
 #include <AP_KDECAN/AP_KDECAN.h>
+#include <AP_VESCCAN/AP_VESCCAN.h>
 
 #if HAL_MAX_CAN_PROTOCOL_DRIVERS
   #include <AP_CANManager/AP_CANManager.h>
@@ -514,6 +515,12 @@ void SRV_Channels::push()
 #if AP_KDECAN_ENABLED
     if (AP::kdecan() != nullptr) {
         AP::kdecan()->update();
+    }
+#endif
+
+#if AP_VESCCAN_ENABLED
+    if (AP::vesccan() != nullptr) {
+        AP::vesccan()->update();
     }
 #endif
 
