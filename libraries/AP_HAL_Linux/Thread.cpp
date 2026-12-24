@@ -80,6 +80,9 @@ static inline void *align_to(void *p, size_t align)
     return (void *)(((uintptr_t)p + align - 1) & ~(align - 1));
 }
 
+// this writes to the unused part of the stack, an error for the address
+// sanitizer
+__attribute__((no_sanitize("address")))
 void Thread::_poison_stack()
 {
     pthread_attr_t attr;
@@ -89,9 +92,13 @@ void Thread::_poison_stack()
 
     // `pthread_self` should be used here since _ctx could be not initialized
     // in a race condition.
-    if (pthread_getattr_np(pthread_self(), &attr) != 0 ||
-        pthread_attr_getstack(&attr, &stackp, &stack_size) != 0 ||
-        pthread_attr_getguardsize(&attr, &guard_size) != 0) {
+    if (pthread_getattr_np(pthread_self(), &attr) != 0) {
+        return;
+    }
+    const bool have_stack = pthread_attr_getstack(&attr, &stackp, &stack_size) == 0 &&
+                            pthread_attr_getguardsize(&attr, &guard_size) == 0;
+    pthread_attr_destroy(&attr);
+    if (!have_stack) {
         return;
     }
 
@@ -132,6 +139,7 @@ void Thread::_poison_stack()
     _stack_debug.end = end;
 }
 
+__attribute__((no_sanitize("address")))
 size_t Thread::get_stack_usage()
 {
     uint32_t *p;
