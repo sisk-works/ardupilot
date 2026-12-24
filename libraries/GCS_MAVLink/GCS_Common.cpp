@@ -5136,7 +5136,9 @@ MAV_RESULT GCS_MAVLINK::handle_command_release_pack(const mavlink_command_int_t 
     if (vesccan == nullptr) {
         return MAV_RESULT_UNSUPPORTED;
     }
-    if (!is_equal(packet.param2, code) || packet.param1 < 0 || packet.param1 > 253) {
+    // not a number is also wrong
+    const bool id_ok = packet.param1 >= 0 && packet.param1 <= 253;
+    if (!id_ok || !is_equal(packet.param2, code)) {
         return MAV_RESULT_DENIED;
     }
     return vesccan->release_pack(packet.param1) ? MAV_RESULT_ACCEPTED : MAV_RESULT_FAILED;
