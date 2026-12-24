@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["io-link", "vesc-can", "vesc-can-c", "flight-core", "ap-linux-rust"]
+members = ["io-link", "vesc-can", "vesc-can-c", "flight-core", "ap-linux-rust", "fake-hw"]
 default-members = ["io-link", "vesc-can", "flight-core"]
 
 [workspace.package]

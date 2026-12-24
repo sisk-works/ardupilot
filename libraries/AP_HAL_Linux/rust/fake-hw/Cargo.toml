@@ -1,0 +1,12 @@
+[package]
+name = "fake-hw"
+description = "Test tool: sensors, IO processor and CAN buses for a program without hardware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+# not for flight
+[lints]
