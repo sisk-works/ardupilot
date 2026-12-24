@@ -52,6 +52,9 @@ void Util::set_imu_temp(float current)
 void Util::set_imu_target_temp(int8_t *target)
 {
     _heat->set_imu_target_temp(target);
+#if HAL_LINUX_IOLINK_ENABLED
+    IOLink::get().set_heater_target(target);
+#endif
 }
 
 #if HAL_LINUX_IOLINK_ENABLED

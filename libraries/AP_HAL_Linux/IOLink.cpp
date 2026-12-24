@@ -103,6 +103,15 @@ ap_link_status IOLink::status() const
     return s;
 }
 
+enum ap_motors_link IOLink::motors_link() const
+{
+    const ap_link_status s = status();
+    if (!s.good) {
+        return AP_MOTORS_LINK_LOST;
+    }
+    return s.backup_active ? AP_MOTORS_BACKUP_ACTIVE : AP_MOTORS_LINK_GOOD;
+}
+
 void IOLink::set_attitude(const Quaternion &q)
 {
     ap_link_set_attitude(&link, q.q1, q.q2, q.q3, q.q4);

@@ -43,12 +43,15 @@ public:
     bool read(ap_link_data &data) const;
     ap_link_status status() const;
 
+    // for ap_motors_sender()
+    enum ap_motors_link motors_link() const;
+
     void set_servo(uint8_t channel, uint16_t us) { ap_link_set_servo(&link, channel, us); }
     void set_rate(uint8_t group, uint16_t hz) { ap_link_set_rate(&link, group, hz); }
     // off: the outputs are permitted
     void set_safety(bool off) { ap_link_set_safety(&link, off); }
 
-    // values of the backup control, see io-link/src/params.rs
+    // values of the backup control, see rust/io-link/src/params.rs
     bool set_param(uint8_t index, float value) { return ap_link_param_set(&link, index, value); }
     void commit_params() { ap_link_param_commit(&link); }
     void set_attitude(const Quaternion &q);
@@ -56,6 +59,10 @@ public:
     // flags that a vehicle can set: AP_LINK_BACKUP_PERMITTED,
     // AP_LINK_HEATER_ENABLE and AP_LINK_FLIGHT_TERMINATION
     void set_vehicle_flags(uint16_t flags) { vehicle_flags = flags; }
+
+    // temperature of the IMU of the IO processor in degrees C, negative: the heater is off
+    void set_heater_target(const int8_t *target) { heater_target_ptr = target; }
+    int8_t heater_target() const { return heater_target_ptr == nullptr ? -1 : *heater_target_ptr; }
 
     // the link stops the frames when the main loop stops
     void main_loop_ran();
@@ -81,6 +88,7 @@ private:
     std::atomic<bool> stopped;
     std::atomic<uint16_t> vehicle_flags;
     uint32_t last_log_ms;
+    const int8_t *heater_target_ptr;
 
     FrameCb callbacks[2];
     std::atomic<uint8_t> num_callbacks;

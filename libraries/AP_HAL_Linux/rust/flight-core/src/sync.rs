@@ -85,6 +85,8 @@ impl Table {
         if !writable || !params::is_valid(index, value) {
             return false;
         }
+        // -0.0 becomes 0.0: they are equal, but they have another hash
+        let value = value + 0.0;
         if let Some(place) = self.values.get(usize::from(index)) {
             if place.swap(value.to_bits(), Relaxed) != value.to_bits() {
                 self.changed.store(true, Relaxed);

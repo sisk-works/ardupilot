@@ -147,6 +147,15 @@ fn values_out_of_range_do_not_go_out() {
 }
 
 #[test]
+fn minus_zero_is_zero() {
+    let mut b = Bench::new();
+    assert!(b.shared.table_set(params::IMU_ROLL, -0.0));
+    b.shared.table_commit();
+    b.run(500, |_| false);
+    assert_eq!(b.shared.status(b.now).sync_state, SyncState::Ready);
+}
+
+#[test]
 fn a_refused_parameter_stops_the_backup_and_has_its_number() {
     let mut b = Bench::new();
     b.io.refuse = Some(params::ROLL_P);
