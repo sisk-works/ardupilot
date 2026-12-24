@@ -1,0 +1,9 @@
+[package]
+name = "vesc-can"
+description = "VESC CAN frames: motor commands and status, battery frames, load sharing between packs. no_std, no heap."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

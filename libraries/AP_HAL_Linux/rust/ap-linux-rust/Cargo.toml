@@ -1,0 +1,22 @@
+[package]
+name = "ap-linux-rust"
+description = "All Rust code of the Linux HAL as one static library. Header: ap_linux_rust.h"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "ap_linux_rust"
+# A program can hold one Rust panic handler only, so there is one static library
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[dependencies]
+flight-core = { path = "../flight-core" }
+io-link = { path = "../io-link" }
+vesc-can = { path = "../vesc-can" }
+vesc-can-c = { path = "../vesc-can-c", features = ["no-panic-handler"] }
+
+[lints]
+workspace = true

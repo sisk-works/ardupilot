@@ -1,0 +1,21 @@
+[package]
+name = "vesc-can-c"
+description = "C interface of vesc-can as a static library. Header: vesc_can.h"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "vesc_can_c"
+crate-type = ["rlib"]
+test = false
+
+[features]
+# For a program that already has the Rust standard library or its own panic handler
+no-panic-handler = []
+
+[dependencies]
+vesc-can = { path = "../vesc-can" }
+
+[lints]
+workspace = true
