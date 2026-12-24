@@ -172,18 +172,11 @@ bool Thread::start(const char *name, int policy, int prio)
 
     pthread_attr_init(&attr);
 
-    /*
-      we need to run as root to get realtime scheduling. Allow it to
-      run as non-root for debugging purposes, plus to allow the Replay
-      tool to run
-     */
-    if (geteuid() == 0) {
-        if ((r = pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED)) != 0 ||
-            (r = pthread_attr_setschedpolicy(&attr, policy)) != 0 ||
-            (r = pthread_attr_setschedparam(&attr, &param)) != 0) {
-            AP_HAL::panic("Failed to set attributes for thread '%s': %s",
-                          name, strerror(r));
-        }
+    if ((r = pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED)) != 0 ||
+        (r = pthread_attr_setschedpolicy(&attr, policy)) != 0 ||
+        (r = pthread_attr_setschedparam(&attr, &param)) != 0) {
+        AP_HAL::panic("Failed to set attributes for thread '%s': %s",
+                      name, strerror(r));
     }
 
     if (_stack_size) {
@@ -193,6 +186,15 @@ bool Thread::start(const char *name, int policy, int prio)
     }
 
     r = pthread_create(&_ctx, &attr, &Thread::_run_trampoline, this);
+    if (r == EPERM && geteuid() != 0) {
+        /*
+          we need to be root or have CAP_SYS_NICE to get realtime
+          scheduling. Allow it to run without for debugging purposes,
+          plus to allow the Replay tool to run
+         */
+        pthread_attr_setinheritsched(&attr, PTHREAD_INHERIT_SCHED);
+        r = pthread_create(&_ctx, &attr, &Thread::_run_trampoline, this);
+    }
     if (r != 0) {
         AP_HAL::panic("Failed to create thread '%s': %s",
                       name, strerror(r));

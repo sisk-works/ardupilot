@@ -1,6 +1,7 @@
 #include "Scheduler.h"
 
 #include <algorithm>
+#include <alloca.h>
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -23,14 +24,34 @@ using namespace Linux;
 
 extern const AP_HAL::HAL& hal;
 
+// a board can set its own priorities in hwdef.dat
+#ifndef APM_LINUX_MAX_PRIORITY
 #define APM_LINUX_MAX_PRIORITY          20
+#endif
+#ifndef APM_LINUX_TIMER_PRIORITY
 #define APM_LINUX_TIMER_PRIORITY        15
+#endif
+#ifndef APM_LINUX_UART_PRIORITY
 #define APM_LINUX_UART_PRIORITY         14
+#endif
+#ifndef APM_LINUX_NET_PRIORITY
 #define APM_LINUX_NET_PRIORITY          14
+#endif
+#ifndef APM_LINUX_RCIN_PRIORITY
 #define APM_LINUX_RCIN_PRIORITY         13
+#endif
+#ifndef APM_LINUX_MAIN_PRIORITY
 #define APM_LINUX_MAIN_PRIORITY         12
+#endif
+#ifndef APM_LINUX_IO_PRIORITY
 #define APM_LINUX_IO_PRIORITY           10
+#endif
+#ifndef APM_LINUX_SCRIPTING_PRIORITY
 #define APM_LINUX_SCRIPTING_PRIORITY     1
+#endif
+
+// the part of the main stack that is in memory from the start
+#define APM_LINUX_MAIN_STACK_PREFAULT   (256 * 1024)
 
 #define APM_LINUX_TIMER_RATE            1000
 #define APM_LINUX_UART_RATE             100
@@ -58,6 +79,20 @@ Scheduler::Scheduler()
 }
 
 
+/*
+  touch the stack of the main thread. mlockall() does not do this because the
+  kernel grows this stack on demand. The other threads write their full stack
+  when they start
+ */
+static void __attribute__((noinline)) prefault_main_stack()
+{
+    volatile uint8_t *stack = (volatile uint8_t *)alloca(APM_LINUX_MAIN_STACK_PREFAULT);
+    const long page_size = sysconf(_SC_PAGESIZE);
+    for (long i=APM_LINUX_MAIN_STACK_PREFAULT-1; i>=0; i-=page_size) {
+        stack[i] = 0;
+    }
+}
+
 void Scheduler::init_realtime()
 {
 #if APM_BUILD_TYPE(APM_BUILD_Replay)
@@ -72,12 +107,19 @@ void Scheduler::init_realtime()
     }
 #endif
 
-    mlockall(MCL_CURRENT|MCL_FUTURE);
+    if (mlockall(MCL_CURRENT|MCL_FUTURE) != 0) {
+        fprintf(stderr, "WARNING: failed to lock memory: %s\n", strerror(errno));
+    }
+    prefault_main_stack();
 
     struct sched_param param = { .sched_priority = APM_LINUX_MAIN_PRIORITY };
-    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) == -1) {
-        AP_HAL::panic("Scheduler: failed to set scheduling parameters: %s",
-                      strerror(errno));
+    const int ret = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+    if (ret != 0) {
+        if (geteuid() == 0) {
+            AP_HAL::panic("Scheduler: failed to set scheduling parameters: %s",
+                          strerror(ret));
+        }
+        fprintf(stderr, "WARNING: no realtime scheduling: %s\n", strerror(ret));
     }
 }
 
