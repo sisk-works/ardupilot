@@ -13,11 +13,11 @@ LINUX_SPIDEV "icm42688" 1   0      SPI_MODE_3 8   SPI_CS_KERNEL 2*MHZ  16*MHZ
 LINUX_SPIDEV "iolink"   1   1      SPI_MODE_0 8   SPI_CS_KERNEL 20*MHZ 20*MHZ
 
 # IMU. The driver reads the FIFO, it does not use the interrupt pins
-IMU Invensensev3 SPI:icm45686 ROTATION_NONE
-IMU Invensensev3 SPI:icm42688 ROTATION_NONE
+IMU Invensensev3 SPI:icm45686 ROTATION_ROLL_180
+IMU Invensensev3 SPI:icm42688 ROTATION_ROLL_180
 
 # IMU of the IO processor. The backup control uses the same rotation
-define HAL_IOLINK_IMU_ROTATION ROTATION_NONE
+define HAL_IOLINK_IMU_ROTATION ROTATION_ROLL_180
 IMU IOLink HAL_IOLINK_IMU_ROTATION
 
 # I2C. i2c-2 is I2C3 (on the carrier), i2c-3 is I2C4 (connector)
@@ -25,7 +25,7 @@ define HAL_LINUX_I2C_INTERNAL_BUS_MASK (1 << 2)
 define HAL_LINUX_I2C_EXTERNAL_BUS_MASK (1 << 3)
 
 BARO BMP581 I2C:2:0x47
-COMPASS MMC5XX3 I2C:2:0x30 false ROTATION_NONE
+COMPASS MMC5XX3 I2C:2:0x30 false ROTATION_ROLL_180_YAW_270
 define AP_COMPASS_PROBING_ENABLED 1
 
 # IO processor: servo outputs, RC receiver, voltages, safety switch, IMU

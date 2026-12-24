@@ -24,7 +24,8 @@ uses no GPIO line: the IO processor has the safety switch and the LEDs, and the
 IMU driver reads the FIFO of the chip at a fixed rate, so it needs no
 data-ready interrupt.
 
-All rotations in `hwdef.dat` are `ROTATION_NONE`. Check them on the first board.
+The rotations in `hwdef.dat` come from the data sheet figures. Check them on the
+first board: move it by hand and look at the signs.
 
 ## Serial ports
 

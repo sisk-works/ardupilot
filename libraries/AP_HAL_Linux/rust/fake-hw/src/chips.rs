@@ -92,7 +92,7 @@ impl Imu {
     fn sample(&mut self) {
         let (register, bit) = self.map.high_resolution;
         let high = self.regs[0][usize::from(register)] & bit != 0;
-        let accel = [self.noise.next(), self.noise.next(), self.noise.next() - self.map.one_g];
+        let accel = [self.noise.next(), self.noise.next(), self.noise.next() + self.map.one_g]; // Z is up on the board
         let gyro = [self.noise.next(), self.noise.next(), self.noise.next()];
         self.out.push(if high { 0x78 } else { 0x68 });
         for v in accel.into_iter().chain(gyro) {

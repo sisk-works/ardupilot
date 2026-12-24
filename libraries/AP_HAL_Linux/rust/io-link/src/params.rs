@@ -201,7 +201,7 @@ const fn servo(servo: u8, offset: u8) -> Option<ParamInfo> {
 pub const fn info(index: u8) -> Option<ParamInfo> {
     match index {
         FORMAT => Some(ParamInfo { name: "FORMAT", servo: 0, min: TABLE_VERSION, max: TABLE_VERSION, default: TABLE_VERSION, integer: true, read_only: true }),
-        IMU_ROLL => real("IMU_ROLL", -180.0, 180.0, 0.0),
+        IMU_ROLL => real("IMU_ROLL", -180.0, 180.0, 180.0),
         IMU_PITCH => real("IMU_PITCH", -90.0, 90.0, 0.0),
         IMU_YAW => real("IMU_YAW", -180.0, 180.0, 0.0),
         GLIDE_SPEED => real("GLIDE_SPEED", 5.0, 100.0, 18.0),
