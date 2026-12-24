@@ -36,6 +36,7 @@
 #include "RCOutput_Sysfs.h"
 #include "RCOutput_ZYNQ.h"
 #include "RCOutput_RPI.h"
+#include "RTStats.h"
 #include "SPIDevice.h"
 #include "SPIUARTDriver.h"
 #include "Scheduler.h"
@@ -464,8 +465,15 @@ void HAL_Linux::run(int argc, char* const argv[], Callbacks* callbacks) const
 
     setup_signal_handlers();
 
+#if HAL_LINUX_RT_STATS_ENABLED
+    RTStats::get().init();
+#endif
+
     while (!_should_exit) {
         callbacks->loop();
+#if HAL_LINUX_RT_STATS_ENABLED
+        RTStats::get().main_loop_ran();
+#endif
     }
 
     // At least try to stop all PWM before shutting down

@@ -57,6 +57,10 @@ protected:
     PeriodicCb _cb;
     WrapperCb *_wrapper;
     bool _removeme = false;
+#if HAL_LINUX_RT_STATS_ENABLED
+    uint64_t _due_usec = 0;
+    uint32_t _period_usec = 0;
+#endif
 };
 
 

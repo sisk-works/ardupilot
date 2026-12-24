@@ -27,6 +27,7 @@
 
 #include <AP_HAL/AP_HAL.h>
 #include <AP_Math/AP_Math.h>
+#include "RTStats.h"
 #include "Scheduler.h"
 
 #define STACK_POISON 0xBEBACAFE
@@ -278,15 +279,21 @@ bool PeriodicThread::_run()
         ts.tv_nsec = next_run_nsec % AP_NSEC_PER_SEC;
         while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
 
+        const uint64_t start_nsec = monotonic_nsec();
+        const uint64_t late_nsec = start_nsec > next_run_nsec ? start_nsec - next_run_nsec : 0;
+
         _task();
 
         // when more than one period is lost skip the runs that were missed,
         // but stay on the time grid
         next_run_nsec += period_nsec;
         const uint64_t now_nsec = monotonic_nsec();
+        uint32_t skipped = 0;
         if (now_nsec > next_run_nsec) {
-            next_run_nsec += ((now_nsec - next_run_nsec) / period_nsec) * period_nsec;
+            skipped = (now_nsec - next_run_nsec) / period_nsec;
+            next_run_nsec += skipped * period_nsec;
         }
+        rt_record(_stats_loop, late_nsec / AP_NSEC_PER_USEC, (now_nsec - start_nsec) / AP_NSEC_PER_USEC, skipped);
     }
 
     _started = false;

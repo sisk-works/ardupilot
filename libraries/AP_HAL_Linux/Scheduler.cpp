@@ -15,6 +15,7 @@
 #include <AP_Vehicle/AP_Vehicle_Type.h>
 
 #include "RCInput.h"
+#include "RTStats.h"
 #include "SPIUARTDriver.h"
 #include "Storage.h"
 #include "UARTDriver.h"
@@ -64,6 +65,12 @@ extern const AP_HAL::HAL& hal;
 #define APM_LINUX_IO_RATE               50
 #endif  // APM_LINUX_IO_RATE
 
+#if HAL_LINUX_RT_STATS_ENABLED
+#define STATS_LOOP(UPPER_NAME_) AP_RT_##UPPER_NAME_
+#else
+#define STATS_LOOP(UPPER_NAME_) -1
+#endif
+
 #define SCHED_THREAD(name_, UPPER_NAME_)                        \
     {                                                           \
         .name = "ap-" #name_,                                   \
@@ -71,6 +78,7 @@ extern const AP_HAL::HAL& hal;
         .policy = SCHED_FIFO,                                   \
         .prio = APM_LINUX_##UPPER_NAME_##_PRIORITY,             \
         .rate = APM_LINUX_##UPPER_NAME_##_RATE,                 \
+        .stats_loop = STATS_LOOP(UPPER_NAME_),                  \
     }
 
 Scheduler::Scheduler()
@@ -143,6 +151,7 @@ void Scheduler::init()
         int policy;
         int prio;
         uint32_t rate;
+        int8_t stats_loop;
     } sched_table[] = {
         SCHED_THREAD(timer, TIMER),
         SCHED_THREAD(uart, UART),
@@ -167,6 +176,7 @@ void Scheduler::init()
         const struct sched_table *t = &sched_table[i];
 
         t->thread->set_rate(t->rate);
+        t->thread->set_stats_loop(t->stats_loop);
         t->thread->set_stack_size(1024 * 1024);
         t->thread->start(t->name, t->policy, t->prio);
     }

@@ -85,12 +85,16 @@ public:
 
     bool set_rate(uint32_t rate_hz);
 
+    // record the timing of this thread as this loop, see RTStats.h
+    void set_stats_loop(int8_t loop) { _stats_loop = loop; }
+
     bool stop() override;
 
 protected:
     bool _run() override;
 
     uint64_t _period_usec = 0;
+    int8_t _stats_loop = -1;
 };
 
 }

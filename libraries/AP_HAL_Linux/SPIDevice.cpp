@@ -32,6 +32,7 @@
 
 #include "GPIO.h"
 #include "PollerThread.h"
+#include "RTStats.h"
 #include "Scheduler.h"
 #include "Semaphores.h"
 #include "Thread.h"
@@ -220,6 +221,29 @@ bool SPIDevice::_set_mode()
     return true;
 }
 
+bool SPIDevice::_transfer(int fd, struct spi_ioc_transfer *msgs, uint8_t nmsgs)
+{
+#if HAL_LINUX_RT_STATS_ENABLED
+    const uint64_t start_usec = AP_HAL::micros64();
+#endif
+
+    _cs_assert();
+    int r = ioctl(fd, SPI_IOC_MESSAGE(nmsgs), msgs);
+    _cs_release();
+
+#if HAL_LINUX_RT_STATS_ENABLED
+    rt_record(AP_RT_SPI, 0, AP_HAL::micros64() - start_usec, 0);
+#endif
+
+    if (r == -1) {
+        hal.console->printf("SPIDevice: error transferring data fd=%d (%s)\n",
+                            fd, strerror(errno));
+        return false;
+    }
+
+    return true;
+}
+
 bool SPIDevice::transfer(const uint8_t *send, uint32_t send_len,
                          uint8_t *recv, uint32_t recv_len)
 {
@@ -257,17 +281,7 @@ bool SPIDevice::transfer(const uint8_t *send, uint32_t send_len,
         return false;
     }
 
-    _cs_assert();
-    int r = ioctl(fd, SPI_IOC_MESSAGE(nmsgs), &msgs);
-    _cs_release();
-
-    if (r == -1) {
-        hal.console->printf("SPIDevice: error transferring data fd=%d (%s)\n",
-                            fd, strerror(errno));
-        return false;
-    }
-
-    return true;
+    return _transfer(fd, msgs, nmsgs);
 }
 
 bool SPIDevice::transfer_fullduplex(const uint8_t *send, uint8_t *recv,
@@ -292,17 +306,7 @@ bool SPIDevice::transfer_fullduplex(const uint8_t *send, uint8_t *recv,
         return false;
     }
 
-    _cs_assert();
-    int r = ioctl(fd, SPI_IOC_MESSAGE(1), &msgs);
-    _cs_release();
-
-    if (r == -1) {
-        hal.console->printf("SPIDevice: error transferring data fd=%d (%s)\n",
-                            fd, strerror(errno));
-        return false;
-    }
-
-    return true;
+    return _transfer(fd, msgs, 1);
 }
 
 bool SPIDevice::transfer_fullduplex(uint8_t *send_recv, uint32_t len)

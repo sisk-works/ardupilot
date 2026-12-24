@@ -22,6 +22,8 @@
 #include <AP_HAL/HAL.h>
 #include <AP_HAL/SPIDevice.h>
 
+struct spi_ioc_transfer;
+
 namespace Linux {
 
 class SPIBus;
@@ -90,6 +92,8 @@ protected:
      * Set the SPI mode if it is not set yet
      */
     bool _set_mode();
+
+    bool _transfer(int fd, struct spi_ioc_transfer *msgs, uint8_t nmsgs);
 
     /*
      * Select device if using userspace CS

@@ -21,7 +21,10 @@
 #include <sys/epoll.h>
 #include <sys/timerfd.h>
 
+#include <AP_HAL/AP_HAL.h>
 #include <AP_Math/AP_Math.h>
+
+#include "RTStats.h"
 
 namespace Linux {
 
@@ -37,6 +40,13 @@ void TimerPollable::on_can_read()
         return;
     }
 
+#if HAL_LINUX_RT_STATS_ENABLED
+    // the kernel keeps the timer on its time grid
+    const uint64_t start_usec = AP_HAL::micros64();
+    _due_usec += nevents * _period_usec;
+    const uint32_t late_usec = start_usec > _due_usec ? start_usec - _due_usec : 0;
+#endif
+
     if (_wrapper) {
         _wrapper->start_cb();
     }
@@ -46,6 +56,10 @@ void TimerPollable::on_can_read()
     if (_wrapper) {
         _wrapper->end_cb();
     }
+
+#if HAL_LINUX_RT_STATS_ENABLED
+    rt_record(AP_RT_SENSORS, late_usec, AP_HAL::micros64() - start_usec, nevents - 1);
+#endif
 }
 
 bool TimerPollable::setup_timer(uint32_t timeout_usec)
@@ -79,6 +93,10 @@ bool TimerPollable::adjust_timer(uint32_t timeout_usec)
     spec.it_interval.tv_nsec = timeout_usec * AP_NSEC_PER_USEC;
     spec.it_value.tv_nsec = timeout_usec * AP_NSEC_PER_USEC;
 
+#if HAL_LINUX_RT_STATS_ENABLED
+    _period_usec = timeout_usec;
+    _due_usec = AP_HAL::micros64();
+#endif
     if (timerfd_settime(_fd, 0, &spec, nullptr) < 0) {
         return false;
     }

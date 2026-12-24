@@ -92,6 +92,10 @@ public:
         _toneAlarm.set_buzzer_tone(frequency, volume, duration_ms);
     }
 
+#if HAL_LINUX_RT_STATS_ENABLED
+    void timer_info(ExpandingString &str) override;
+#endif
+
     // fills data with random values of requested size
     bool get_random_vals(uint8_t* data, size_t size) override;
 

@@ -10,6 +10,7 @@
 #include <AP_HAL/AP_HAL.h>
 
 #include "Heat_Pwm.h"
+#include "RTStats.h"
 #include "Util.h"
 
 using namespace Linux;
@@ -51,6 +52,13 @@ void Util::set_imu_target_temp(int8_t *target)
 {
     _heat->set_imu_target_temp(target);
 }
+
+#if HAL_LINUX_RT_STATS_ENABLED
+void Util::timer_info(ExpandingString &str)
+{
+    RTStats::get().timer_info(str);
+}
+#endif
 
 /**
    return commandline arguments, if available
