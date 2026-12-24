@@ -344,6 +344,10 @@ configuration in order to save typing.
         default=False,
         help="Enable lttng integration")
 
+    g.add_option('--enable-linux-rust', action='store_true',
+        default=False,
+        help="Enable the Rust code of the Linux HAL. This needs cargo.")
+
     g.add_option('--disable-libiio', action='store_true',
         default=False,
         help="Don't use libiio even if supported by board and dependencies available")
