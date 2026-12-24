@@ -37,7 +37,7 @@ void WakeupPollable::on_can_read()
 
     do {
         r = read(_fd, &val, sizeof(val));
-    } while (!(r == -1 && errno == EAGAIN));
+    } while (r > 0 || (r == -1 && errno == EINTR));
 }
 
 Poller::Poller()

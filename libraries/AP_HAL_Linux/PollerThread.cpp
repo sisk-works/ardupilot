@@ -122,12 +122,14 @@ void PollerThread::_cleanup_timers()
         return;
     }
 
-    for (auto it = _timers.begin(); it != _timers.end(); it++) {
+    for (auto it = _timers.begin(); it != _timers.end(); ) {
         TimerPollable *p = *it;
         if (p->_removeme) {
-            _timers.erase(it);
+            it = _timers.erase(it);
             _poller.unregister_pollable(p);
             delete p;
+        } else {
+            it++;
         }
     }
 }
