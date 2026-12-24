@@ -17,9 +17,11 @@
 #include "Thread.h"
 
 #include <alloca.h>
+#include <errno.h>
 #include <limits.h>
 #include <sys/types.h>
 #include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 #include <utility>
 
@@ -250,25 +252,39 @@ bool Thread::set_stack_size(size_t stack_size)
     return true;
 }
 
+static uint64_t monotonic_nsec()
+{
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * uint64_t(AP_NSEC_PER_SEC) + ts.tv_nsec;
+}
+
 bool PeriodicThread::_run()
 {
     if (_period_usec == 0) {
         return false;
     }
 
-    uint64_t next_run_usec = AP_HAL::micros64() + _period_usec;
+    const uint64_t period_nsec = _period_usec * AP_NSEC_PER_USEC;
+    uint64_t next_run_nsec = monotonic_nsec() + period_nsec;
 
     while (!_should_exit) {
-        uint64_t dt = next_run_usec - AP_HAL::micros64();
-        if (dt > _period_usec) {
-            // we've lost sync - restart
-            next_run_usec = AP_HAL::micros64();
-        } else {
-            Scheduler::from(hal.scheduler)->microsleep(dt);
-        }
-        next_run_usec += _period_usec;
+        // sleep until an absolute time. With a relative time each late wakeup
+        // and each preemption before the sleep would shift all later runs
+        struct timespec ts;
+        ts.tv_sec = next_run_nsec / AP_NSEC_PER_SEC;
+        ts.tv_nsec = next_run_nsec % AP_NSEC_PER_SEC;
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
 
         _task();
+
+        // when more than one period is lost skip the runs that were missed,
+        // but stay on the time grid
+        next_run_nsec += period_nsec;
+        const uint64_t now_nsec = monotonic_nsec();
+        if (now_nsec > next_run_nsec) {
+            next_run_nsec += ((now_nsec - next_run_nsec) / period_nsec) * period_nsec;
+        }
     }
 
     _started = false;
