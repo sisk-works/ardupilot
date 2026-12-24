@@ -4,13 +4,14 @@
 #include <stdint.h>
 #include <AP_HAL/AP_HAL_Macros.h>
 #include <AP_HAL/Semaphores.h>
+#include <atomic>
 #include <pthread.h>
+#include <time.h>
 
 namespace Linux {
 
 class Semaphore : public AP_HAL::Semaphore {
 public:
-    friend class BinarySemaphore;
     Semaphore();
     bool give() override;
     bool take(uint32_t timeout_ms) override;
@@ -29,9 +30,10 @@ public:
     void signal(void) override;
 
 protected:
-    Semaphore mtx;
-    pthread_cond_t cond;
-    bool pending;
+    // wait for a signal until an absolute time, or without limit
+    bool wait_until(const struct timespec *deadline);
+
+    std::atomic<uint32_t> pending;
 };
     
 }
