@@ -37,6 +37,9 @@
 #include <sys/time.h>
 #include <net/if.h>
 #include <linux/can/raw.h>
+#include <linux/sock_diag.h>
+#include <poll.h>
+#include <algorithm>
 #include <cstring>
 #include "Scheduler.h"
 #include <AP_CANManager/AP_CANManager.h>
@@ -158,13 +161,20 @@ int16_t CANIface::send(const AP_HAL::CANFrame& frame, const uint64_t tx_deadline
         tx_item.abort_on_error = true;
     }
     tx_item.setup = true;
-    tx_item.index = _tx_frame_counter;
     tx_item.deadline = tx_deadline;
     WITH_SEMAPHORE(sem);
-    _tx_queue.emplace(tx_item);
-    _tx_frame_counter++;
     stats.tx_requests++;
-    _pollRead();     // Read poll is necessary because it can release the pending TX flag
+    if (_tx_queue_len >= ARRAY_SIZE(_tx_queue)) {
+        // make space if the first frame is too old
+        _pollWrite();
+    }
+    if (_tx_queue_len >= ARRAY_SIZE(_tx_queue)) {
+        stats.tx_overflow++;
+        return 0;
+    }
+    tx_item.index = _tx_frame_counter++;
+    _tx_queue[_tx_queue_len++] = tx_item;
+    std::push_heap(_tx_queue, _tx_queue + _tx_queue_len);
     _pollWrite();
     return AP_HAL::CANIface::send(frame, tx_deadline, flags);
 }
@@ -172,22 +182,15 @@ int16_t CANIface::send(const AP_HAL::CANFrame& frame, const uint64_t tx_deadline
 int16_t CANIface::receive(AP_HAL::CANFrame& out_frame, uint64_t& out_timestamp_us,
                           CANIface::CanIOFlags& out_flags)
 {
-    WITH_SEMAPHORE(sem);
-    if (_rx_queue.empty()) {
-        _pollRead();            // This allows to use the socket not calling poll() explicitly.
-        if (_rx_queue.empty()) {
+    {
+        WITH_SEMAPHORE(sem);
+        CanRxItem rx;
+        if (!_rx_queue.pop(rx)) {
             return 0;
         }
-    }
-    {
-        const CanRxItem& rx = _rx_queue.front();
         out_frame        = rx.frame;
         out_timestamp_us = rx.timestamp_us;
         out_flags        = rx.flags;
-    }
-    (void)_rx_queue.pop();
-    if (sem_handle != nullptr) {
-        sem_handle->signal();
     }
     return AP_HAL::CANIface::receive(out_frame, out_timestamp_us, out_flags);
 }
@@ -195,101 +198,126 @@ int16_t CANIface::receive(AP_HAL::CANFrame& out_frame, uint64_t& out_timestamp_u
 bool CANIface::_hasReadyTx()
 {
     WITH_SEMAPHORE(sem);
-    return !_tx_queue.empty() && (_frames_in_socket_tx_queue < _max_frames_in_socket_tx_queue);
+    return _tx_queue_len > 0 && _num_in_socket < ARRAY_SIZE(_in_socket);
 }
 
 bool CANIface::_hasReadyRx()
 {
     WITH_SEMAPHORE(sem);
-    return !_rx_queue.empty();
-}
-
-void CANIface::_poll(bool read, bool write)
-{
-    if (read) {
-        stats.num_poll_rx_events++;
-        _pollRead(); // Read poll must be executed first because it may decrement _frames_in_socket_tx_queue
-    }
-    if (write) {
-        stats.num_poll_tx_events++;
-        _pollWrite();
-    }
+    return _rx_queue.available() > 0;
 }
 
 uint32_t CANIface::getErrorCount() const
 {
-    uint32_t ec = 0;
-    for (auto& kv : _errors) { ec += kv.second; }
-    return ec;
+    return stats.rx_errors + stats.tx_rejected;
 }
 
 void CANIface::_pollWrite()
 {
+    WITH_SEMAPHORE(sem);
     while (_hasReadyTx()) {
-        WITH_SEMAPHORE(sem);
-        if (!_hasReadyTx()) {
-            break;
-        }
-        const CanTxItem tx = _tx_queue.top();
-        uint64_t curr_time = AP_HAL::micros64();
+        const CanTxItem &tx = _tx_queue[0];
+        const uint64_t curr_time = AP_HAL::micros64();
         if (tx.deadline >= curr_time) {
-            // hal.console->printf("%x TDEAD: %lu CURRT: %lu DEL: %lu\n",tx.frame.id,  tx.deadline, curr_time, tx.deadline-curr_time);
             const int res = _write(tx.frame);
             if (res == 1) {                   // Transmitted successfully
-                _incrementNumFramesInSocketTxQueue();
-                if (tx.loopback) {
-                    _pending_loopback_ids.insert(tx.frame.id);
-                }
+                _in_socket[_num_in_socket].id = tx.frame.id;
+                _in_socket[_num_in_socket].loopback = tx.loopback;
+                _num_in_socket++;
+                _last_socket_write_us = curr_time;
                 stats.tx_success++;
                 stats.last_transmit_us = curr_time;
             } else if (res == 0) {            // Not transmitted, nor is it an error
                 stats.tx_overflow++;
                 break;                        // Leaving the loop, the frame remains enqueued for the next retry
             } else {                          // Transmission error
+                _updateDownStatus(errno);
                 stats.tx_rejected++;
             }
         } else {
-            // hal.console->printf("TDEAD: %lu CURRT: %lu DEL: %lu\n", tx.deadline, curr_time, curr_time-tx.deadline);
             stats.tx_timedout++;
         }
 
         // Removing the frame from the queue even if transmission failed
-        (void)_tx_queue.pop();
+        std::pop_heap(_tx_queue, _tx_queue + _tx_queue_len);
+        _tx_queue_len--;
     }
 }
 
+/*
+  read all frames that are ready. Return true if there is a new frame for the
+  driver
+ */
 bool CANIface::_pollRead()
 {
-    uint8_t iterations_count = 0;
-    while (iterations_count < CAN_MAX_POLL_ITERATIONS_COUNT)
-    {
-        iterations_count++;
+    bool new_frame = false;
+    for (uint8_t i=0; i<CAN_MAX_POLL_ITERATIONS_COUNT; i++) {
         CanRxItem rx;
-        rx.timestamp_us = AP_HAL::micros64();  // Monotonic timestamp is not required to be precise (unlike UTC)
         bool loopback = false;
         const int res = _read(rx.frame, rx.timestamp_us, loopback);
-        if (res == 1) {
-            bool accept = true;
-            if (loopback) {           // We receive loopback for all CAN frames
-                _confirmSentFrame();
-                rx.flags |= Loopback;
-                accept = _wasInPendingLoopbackSet(rx.frame);
-                stats.tx_confirmed++;
-            }
-            if (accept) {
-                WITH_SEMAPHORE(sem);
-                _rx_queue.push(rx);
-                stats.rx_received++;
-                return true;
-            }
-        } else if (res == 0) {
+        if (res == 0) {
             break;
-        } else {
+        }
+        WITH_SEMAPHORE(sem);
+        if (res < 0) {
+            _updateDownStatus(errno);
             stats.rx_errors++;
             break;
         }
+        if (loopback) {           // We receive loopback for all CAN frames
+            stats.tx_confirmed++;
+            if (!_confirmSentFrame(rx.frame)) {
+                continue;
+            }
+            rx.flags |= Loopback;
+        }
+        if (_rx_queue.push(rx)) {
+            stats.rx_received++;
+            new_frame = true;
+        } else {
+            stats.rx_overflow++;
+        }
     }
-    return false;
+    return new_frame;
+}
+
+/*
+  the only place that waits for the socket. The drivers wait for the event
+  handle, which can belong to more than one interface
+ */
+void CANIface::_io_thread()
+{
+    while (true) {
+        // frames can wait for space in the kernel, there is no event for this
+        const int timeout_ms = _hasReadyTx() ? 1 : 100;
+        struct pollfd pfd { _fd, POLLIN, 0 };
+        const int ret = poll(&pfd, 1, timeout_ms);
+
+        bool new_frame = false;
+        if (ret > 0 && (pfd.revents & POLLIN)) {
+            new_frame = _pollRead();
+        }
+        if ((ret < 0 && errno != EINTR) || (ret > 0 && (pfd.revents & (POLLERR|POLLHUP|POLLNVAL)))) {
+            int error = 0;
+            socklen_t errlen = sizeof(error);
+            if (getsockopt(_fd, SOL_SOCKET, SO_ERROR, &error, &errlen) == 0) {
+                _updateDownStatus(error);
+            }
+            // never spin on an error that does not go away
+            hal.scheduler->delay_microseconds(10000);
+        }
+        if (_down && _interfaceIsUp()) {
+            _down = false;
+        }
+
+        _checkLostFrames();
+        _pollWrite();
+
+        AP_HAL::BinarySemaphore *handle = sem_handle;
+        if (new_frame && handle != nullptr) {
+            handle->signal();
+        }
+    }
 }
 
 int CANIface::_write(const AP_HAL::CANFrame& frame) const
@@ -337,7 +365,7 @@ int CANIface::_read(AP_HAL::CANFrame& frame, uint64_t& timestamp_us, bool& loopb
 
     const int res = recvmsg(_fd, &msg, MSG_DONTWAIT);
     if (res <= 0) {
-        return (res < 0 && errno == EWOULDBLOCK) ? 0 : res;
+        return (res < 0 && errno == EWOULDBLOCK) ? 0 : -1;
     }
     /*
      * Flags
@@ -352,76 +380,109 @@ int CANIface::_read(AP_HAL::CANFrame& frame, uint64_t& timestamp_us, bool& loopb
     return 1;
 }
 
-// Might block forever, only to be used for testing
+// wait up to one second until all frames are sent, only to be used for testing
 void CANIface::flush_tx()
 {
-    WITH_SEMAPHORE(sem);
-    do {
-        _updateDownStatusFromPollResult(_pollfd);
-        _poll(true, true);
-    } while(!_tx_queue.empty() && !_down);
+    for (uint16_t i=0; i<1000 && !_down; i++) {
+        {
+            WITH_SEMAPHORE(sem);
+            if (_tx_queue_len == 0 && _num_in_socket == 0) {
+                return;
+            }
+        }
+        hal.scheduler->delay_microseconds(1000);
+    }
 }
 
 void CANIface::clear_rx()
 {
     WITH_SEMAPHORE(sem);
-    // Clean Rx Queue
-    std::queue<CanRxItem> empty;
-    std::swap( _rx_queue, empty );
+    _rx_queue.clear();
 }
 
-void CANIface::_incrementNumFramesInSocketTxQueue()
+/*
+  the kernel sent one of our frames. Return true if the driver wants to have it
+  back
+ */
+bool CANIface::_confirmSentFrame(const AP_HAL::CANFrame& frame)
 {
-    _frames_in_socket_tx_queue++;
-}
-
-void CANIface::_confirmSentFrame()
-{
-    if (_frames_in_socket_tx_queue > 0) {
-        _frames_in_socket_tx_queue--;
+    if (_num_in_socket == 0) {
+        return false;
     }
-}
-
-bool CANIface::_wasInPendingLoopbackSet(const AP_HAL::CANFrame& frame)
-{
-    if (_pending_loopback_ids.count(frame.id) > 0) {
-        _pending_loopback_ids.erase(frame.id);
-        return true;
+    uint8_t idx = 0;
+    for (uint8_t i=0; i<_num_in_socket; i++) {
+        if (_in_socket[i].id == frame.id) {
+            idx = i;
+            break;
+        }
     }
-    return false;
+    const bool loopback = _in_socket[idx].loopback && _in_socket[idx].id == frame.id;
+    for (uint8_t i=idx+1; i<_num_in_socket; i++) {
+        _in_socket[i-1] = _in_socket[i];
+    }
+    _num_in_socket--;
+    return loopback;
 }
 
-void CANIface::_updateDownStatusFromPollResult(const pollfd& pfd)
+/*
+  the kernel drops the frames in the controller without a confirmation when the
+  interface restarts after bus-off. Without this check these frames would block
+  the transmission for ever
+ */
+void CANIface::_checkLostFrames()
 {
-    if (!_down && (pfd.revents & POLLERR)) {
-        int error = 0;
-        socklen_t errlen = sizeof(error);
-        getsockopt(pfd.fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<void*>(&error), &errlen);
+    WITH_SEMAPHORE(sem);
+    if (_num_in_socket == 0 || AP_HAL::micros64() - _last_socket_write_us < 100000) {
+        return;
+    }
+    uint32_t meminfo[SK_MEMINFO_VARS] {};
+    socklen_t len = sizeof(meminfo);
+    if (getsockopt(_fd, SOL_SOCKET, SO_MEMINFO, meminfo, &len) == 0 &&
+        meminfo[SK_MEMINFO_WMEM_ALLOC] != 0) {
+        // still in the kernel, the bus may have no other node
+        return;
+    }
+    stats.tx_lost += _num_in_socket;
+    _num_in_socket = 0;
+}
 
-        _down= error == ENETDOWN || error == ENODEV;
+void CANIface::_updateDownStatus(int error)
+{
+    if (!_down && (error == ENETDOWN || error == ENODEV)) {
+        _down = true;
         stats.num_downs++;
     }
 }
 
+bool CANIface::_interfaceIsUp() const
+{
+    struct ifreq ifr {};
+    static_assert(sizeof(_iface_name) <= sizeof(ifr.ifr_name), "interface name is too long");
+    memcpy(ifr.ifr_name, _iface_name, sizeof(_iface_name));
+    return ioctl(_fd, SIOCGIFFLAGS, &ifr) == 0 && (ifr.ifr_flags & IFF_UP) != 0;
+}
+
 bool CANIface::init(const uint32_t bitrate)
 {
-    char iface_name[16];
-#if HAL_LINUX_USE_VIRTUAL_CAN
-    sprintf(iface_name, "vcan%u", _self_index);
-#else
-    sprintf(iface_name, "can%u", _self_index);
-#endif
     if (_initialized) {
         return _initialized;
     }
+#if HAL_LINUX_USE_VIRTUAL_CAN
+    snprintf(_iface_name, sizeof(_iface_name), "vcan%u", _self_index);
+#else
+    snprintf(_iface_name, sizeof(_iface_name), "can%u", _self_index);
+#endif
     bitrate_ = bitrate;
     // TODO: Add possibility change bitrate
-    _fd = _openSocket(iface_name);
-    if (_fd > 0) {
-        _bitrate = bitrate;
-        _initialized = true;
-    } else {
-        _initialized = false;
+    _fd = _openSocket(_iface_name);
+    if (_fd < 0) {
+        return false;
+    }
+    _initialized = hal.scheduler->thread_create(FUNCTOR_BIND_MEMBER(&CANIface::_io_thread, void),
+                                                _iface_name, 4096, AP_HAL::Scheduler::PRIORITY_CAN, 0);
+    if (!_initialized) {
+        close(_fd);
+        _fd = -1;
     }
     return _initialized;
 }
@@ -429,41 +490,24 @@ bool CANIface::init(const uint32_t bitrate)
 bool CANIface::select(bool &read_select, bool &write_select,
                         const AP_HAL::CANFrame* const pending_tx, uint64_t blocking_deadline)
 {
-    // Detecting whether we need to block at all
-    bool need_block = !write_select;    // Write queue is infinite
-
-    if (read_select && _hasReadyRx()) {
-        need_block = false;
-    }
-
-    if (need_block) {
-        if (_down) {
-            return false;
-        } else {
-            _pollfd.fd = _fd;
-            _pollfd.events |= POLLIN;
-            stats.num_rx_poll_req++;
-            if (_hasReadyTx() && write_select) {
-                _pollfd.events |= POLLOUT;
-                stats.num_tx_poll_req++;
+    if (!write_select) {
+        // only the reader waits, the write queue takes frames at once. The
+        // handle can have a signal from a frame that was read before
+        AP_HAL::BinarySemaphore *handle = sem_handle;
+        while (handle != nullptr && !_hasReadyRx()) {
+            const uint64_t now_us = AP_HAL::micros64();
+            if (now_us >= blocking_deadline ||
+                !handle->wait(blocking_deadline - now_us)) {
+                break;
             }
-        }
-        const uint64_t now_us = AP_HAL::micros64();
-        if (sem_handle != nullptr && blocking_deadline > now_us) {
-            IGNORE_RETURN(sem_handle->wait(blocking_deadline - now_us));
         }
     }
 
     // Writing the output masks
-    if (!_down) {
-        write_select = true;     // Always ready to write if not down
-    } else {
-        write_select = false;
-    }
-    if (_hasReadyRx()) {
-        read_select = true;      // Readability depends only on RX buf, even if down
-    } else {
-        read_select = false;
+    read_select = _hasReadyRx();      // Readability depends only on RX buf, even if down
+    {
+        WITH_SEMAPHORE(sem);
+        write_select = !_down && _tx_queue_len < ARRAY_SIZE(_tx_queue);
     }
 
     // Return value is irrelevant as long as it's non-negative
@@ -485,28 +529,22 @@ void CANIface::get_stats(ExpandingString &str)
                "tx_confirmed:   %u\n"
                "tx_success:     %u\n"
                "tx_timedout:    %u\n"
+               "tx_lost:        %u\n"
                "rx_received:    %u\n"
+               "rx_overflow:    %u\n"
                "rx_errors:      %u\n"
-               "num_downs:      %u\n"
-               "num_rx_poll_req:  %u\n"
-               "num_tx_poll_req:  %u\n"
-               "num_poll_waits:   %u\n"
-               "num_poll_tx_events: %u\n"
-               "num_poll_rx_events: %u\n",
+               "num_downs:      %u\n",
                stats.tx_requests,
                stats.tx_rejected,
                stats.tx_overflow,
                stats.tx_confirmed,
                stats.tx_success,
                stats.tx_timedout,
+               stats.tx_lost,
                stats.rx_received,
+               stats.rx_overflow,
                stats.rx_errors,
-               stats.num_downs,
-               stats.num_rx_poll_req,
-               stats.num_tx_poll_req,
-               stats.num_poll_waits,
-               stats.num_poll_tx_events,
-               stats.num_poll_rx_events);
+               stats.num_downs);
 }
 
 #endif

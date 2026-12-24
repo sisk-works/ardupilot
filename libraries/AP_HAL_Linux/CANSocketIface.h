@@ -31,34 +31,30 @@
 #if HAL_NUM_CAN_IFACES
 
 #include <AP_HAL/CANIface.h>
+#include <AP_HAL/utility/RingBuffer.h>
 
 #include <linux/can.h>
 
+#include <atomic>
 #include <string>
-#include <queue>
 #include <memory>
-#include <map>
-#include <unordered_set>
-#include <poll.h>
 
 namespace Linux {
 
-enum class SocketCanError
-{
-    SocketReadFailure,
-    SocketWriteFailure,
-    TxTimeout
-};
-
 #define CAN_MAX_POLL_ITERATIONS_COUNT 100
-#define CAN_MAX_INIT_TRIES_COUNT 100
+
+// the queues have a fixed size, so that the CAN threads do not use the heap
+#define CAN_RX_QUEUE_SIZE 128
+#define CAN_TX_QUEUE_SIZE 64
+
+// frames that we give to the kernel before it confirms that they were sent.
+// The kernel does not sort by priority, so keep this low
+#define CAN_MAX_FRAMES_IN_SOCKET 2
 
 class CANIface: public AP_HAL::CANIface {
 public:
     CANIface(int index)
       : _self_index(index)
-      , _max_frames_in_socket_tx_queue(2)
-      , _frames_in_socket_tx_queue(0)
     { }
 
     ~CANIface() { }
@@ -107,7 +103,13 @@ public:
     // results available via @SYS/can0_stats.txt or @SYS/can1_stats.txt 
     void get_stats(ExpandingString &str) override;
 
+    // statistics for the log
+    const bus_stats_t *get_statistics(void) const override { return &stats; }
+
 private:
+    // thread that waits for frames, confirmations and errors on the socket
+    void _io_thread();
+
     void _pollWrite();
 
     bool _pollRead();
@@ -116,55 +118,59 @@ private:
 
     int _read(AP_HAL::CANFrame& frame, uint64_t& ts_usec, bool& loopback) const;
 
-    void _incrementNumFramesInSocketTxQueue();
+    bool _confirmSentFrame(const AP_HAL::CANFrame& frame);
 
-    void _confirmSentFrame();
-
-    bool _wasInPendingLoopbackSet(const AP_HAL::CANFrame& frame);
+    void _checkLostFrames();
 
     bool _hasReadyTx();
 
     bool _hasReadyRx();
 
-    void _poll(bool read, bool write);
-
     int _openSocket(const std::string& iface_name);
 
-    void _updateDownStatusFromPollResult(const pollfd& pfd);
+    void _updateDownStatus(int error);
 
-    uint32_t _bitrate;
+    bool _interfaceIsUp() const;
 
-    bool _down;
+    std::atomic<bool> _down;
     bool _initialized;
 
-    int _fd;
+    int _fd = -1;
 
     const uint8_t _self_index;
 
-    const unsigned _max_frames_in_socket_tx_queue;
-    unsigned _frames_in_socket_tx_queue;
-    uint32_t _tx_frame_counter;
-    AP_HAL::BinarySemaphore *sem_handle;
+    char _iface_name[16];
 
-    pollfd _pollfd;
-    std::map<SocketCanError, uint64_t> _errors;
-    std::priority_queue<CanTxItem> _tx_queue;
-    std::queue<CanRxItem> _rx_queue;
-    std::unordered_multiset<uint32_t> _pending_loopback_ids;
+    uint32_t _tx_frame_counter;
+    std::atomic<AP_HAL::BinarySemaphore *> sem_handle;
+
+    // binary heap, the frame with the highest priority is first
+    CanTxItem _tx_queue[CAN_TX_QUEUE_SIZE];
+    uint16_t _tx_queue_len;
+
+    ObjectBuffer<CanRxItem> _rx_queue{CAN_RX_QUEUE_SIZE};
+
+    // frames in the kernel that are not confirmed, the oldest is first
+    struct {
+        uint32_t id;
+        bool loopback;
+    } _in_socket[CAN_MAX_FRAMES_IN_SOCKET];
+    uint8_t _num_in_socket;
+    uint64_t _last_socket_write_us;
 
     struct bus_stats : public AP_HAL::CANIface::bus_stats_t {
         uint32_t tx_confirmed;
+        uint32_t tx_lost;
         uint32_t num_downs;
-        uint32_t num_rx_poll_req;
-        uint32_t num_tx_poll_req;
-        uint32_t num_poll_waits;
-        uint32_t num_poll_tx_events;
-        uint32_t num_poll_rx_events;
     } stats;
 
 protected:
     bool add_to_rx_queue(const CanRxItem &rx_item) override {
-        _rx_queue.push(rx_item);
+        WITH_SEMAPHORE(sem);
+        if (!_rx_queue.push(rx_item)) {
+            stats.rx_overflow++;
+            return false;
+        }
         return true;
     }
 
