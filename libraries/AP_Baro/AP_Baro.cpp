@@ -46,6 +46,7 @@
 #include "AP_Baro_DroneCAN.h"
 #include "AP_Baro_MSP.h"
 #include "AP_Baro_ExternalAHRS.h"
+#include "AP_Baro_IOLink.h"
 #include "AP_Baro_ICP101XX.h"
 #include "AP_Baro_ICP201XX.h"
 #include "AP_Baro_AUAV.h"
@@ -692,6 +693,11 @@ void AP_Baro::init(void)
         break;
     }
 #endif  // defined(HAL_BARO_PROBE_LIST) / AP_FEATURE_BOARD_DETECT
+
+#if AP_BARO_IOLINK_ENABLED
+    _add_backend(AP_Baro_IOLink::probe(*this));
+    RETURN_IF_NO_SPACE;
+#endif
 
     // can optionally have baro on I2C too
     if (_ext_bus >= 0) {
