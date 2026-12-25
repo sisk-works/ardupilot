@@ -206,6 +206,11 @@ bool ModeGuided::handle_guided_request(Location target_loc)
 #if AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED
 bool ModeGuided::handle_change_airspeed(const float airspeed, const float acceleration)
 {
+    // a comparison with NaN is false, so the limits do not stop it
+    if (isnan(airspeed) || isnan(acceleration) || isinf(acceleration)) {
+        return false;
+    }
+
     // reject airspeeds that are outside of the tuning envelope
     if (airspeed > plane.aparm.airspeed_max || airspeed < plane.aparm.airspeed_min) {
         return false;
