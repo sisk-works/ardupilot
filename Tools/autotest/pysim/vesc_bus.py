@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+'''
+small simulation of VESC motor controllers and battery packs on the multicast
+CAN bus of SITL, for the driver AP_VESCCAN
+
+It runs on the simulation time that SITL sends, and with --sim-periph-lockstep
+SITL waits for it. Commands come as lines on the standard input:
+
+  pack ID SERIAL [SOC]      a pack goes into its dock and then carries the bus
+  remove ID                 the pack is gone, without a word
+  set ID KEY VALUE          soc (0 to 1), max (A), fault (0 or 1), deaf (0 or 1)
+  motor ID                  a motor controller has power
+  motor-off ID
+  motor-fault ID CODE
+  status                    prints one line with JSON
+
+AP_FLAKE8_CLEAN
+'''
+
+import argparse
+import json
+import math
+import os
+import select
+import socket
+import struct
+import subprocess
+import sys
+
+STATE_ADDRESS = ('239.255.145.51', 20721)
+CAN_ADDRESS = ('239.65.82.%u', 57732)
+MAGIC = 0x2934
+EXTENDED = 0x80000000
+CHANNELS = 32
+
+# commands of the VESC firmware
+SET_DUTY, SET_CURRENT, SHORT_BUFFER, STATUS, SET_CURRENT_REL, STATUS_4, STATUS_5 = 0, 1, 8, 9, 10, 16, 27
+V_TOT, I_IN, V_CELL, SOC_SOH_TEMP_STAT = 38, 39, 41, 45
+SHARE, RELEASE = 200, 201
+RELEASE_KEY = b'\x52\xAD'
+ASK_FAULT = b'\x00\x32\x00\x00\x80\x00'
+
+CHECK, MATCH, SHARING, LEAVE, RELEASED, FAULT = 1, 3, 4, 5, 6, 7
+CELLS = 14
+
+
+def crc16(data):
+    '''crc16_ccitt() of AP_Math'''
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = (crc << 1 ^ (0x1021 if crc & 0x8000 else 0)) & 0xFFFF
+    return crc
+
+
+class Pack:
+    '''a battery pack with 14 cells'''
+    def __init__(self, id, serial, soc=0.8):
+        self.id = id
+        self.serial = serial
+        self.soc = soc
+        self.max = 89.0
+        self.state = CHECK
+        self.age_ms = 0
+        self.fault = False
+        self.deaf = False
+        self.amps = 0.0
+
+    def step(self):
+        '''one millisecond'''
+        self.age_ms += 1
+        if self.fault:
+            self.state = FAULT
+        elif self.state == CHECK and self.age_ms > 200:
+            self.state = MATCH
+        elif self.state == MATCH and self.age_ms > 600:
+            self.state = SHARING
+
+    def on_release(self, data):
+        '''the first frame takes it off the bus, the second one opens the latches'''
+        if data != RELEASE_KEY or self.deaf:
+            return
+        self.state = {SHARING: LEAVE, LEAVE: RELEASED}.get(self.state, self.state)
+
+    def volts(self):
+        '''voltage of the cells'''
+        return CELLS * (3.3 + 0.9 * self.soc)
+
+    def frames(self, ms):
+        '''frames of this millisecond'''
+        if ms % 10 == self.id % 10:
+            state = self.state | (0x80 if self.state in (LEAVE, RELEASED) else 0)
+            amps = self.amps if self.state == SHARING else 0
+            serial = struct.pack('>I', self.serial)[1:]
+            yield SHARE, struct.pack('>hH', round(amps * 100), round(self.max * 100)) + serial + bytes([state])
+        if ms % 200 == self.id:
+            cell = round(1000 * self.volts() / CELLS)
+            yield V_TOT, struct.pack('>ff', self.volts(), 56.0)
+            yield I_IN, struct.pack('>ff', self.amps, self.amps)
+            yield SOC_SOH_TEMP_STAT, struct.pack('>hhBBbB', cell, cell, round(self.soc * 255), 255, 30, 0)
+            for first in range(0, CELLS, 3):
+                n = min(3, CELLS - first)
+                yield V_CELL, struct.pack('>BB%uh' % n, first, CELLS, *[cell] * n)
+
+
+class Motor:
+    '''a motor controller'''
+    def __init__(self, id):
+        self.id = id
+        self.fault = 0
+        self.duty = 0.0
+        self.age_ms = 0
+        self.commands = 0
+
+    def step(self):
+        '''one millisecond'''
+        self.age_ms += 1
+        if self.age_ms > 500:
+            self.duty = 0.0
+
+    def on_command(self, command, data):
+        '''each command has one number'''
+        value, = struct.unpack('>i', data[:4])
+        self.duty = 0.0 if command == SET_CURRENT else value / 1e5
+        self.age_ms = 0
+        self.commands += 1
+
+    def amps(self):
+        '''current from the battery'''
+        return 60 * abs(self.duty)
+
+    def frames(self, ms):
+        '''frames of this millisecond'''
+        if ms % 20 == self.id % 20:
+            yield STATUS, struct.pack('>ihh', round(70000 * self.duty), round(10 * self.amps()), round(1000 * self.duty))
+            yield STATUS_4, struct.pack('>hhhh', 415, 523, round(10 * self.amps()), 0)
+            yield STATUS_5, struct.pack('>ihh', 0, 560, 0)
+
+
+class Bus:
+    '''all nodes and the sockets'''
+    def __init__(self, number):
+        self.packs = {}
+        self.motors = {}
+        self.ms = None
+        self.wrong = 0
+        interface = os.environ.get('SITL_MULTICAST_IF_ADDR') or '0.0.0.0'
+        self.can_address = (CAN_ADDRESS[0] % number, int(os.environ.get('SITL_CAN_MCAST_PORT') or CAN_ADDRESS[1]))
+        self.can_rx = self.listen(self.can_address, interface)
+        state_port = int(os.environ.get('SITL_MCAST_STATE_PORT') or STATE_ADDRESS[1])
+        self.state_rx = self.listen((STATE_ADDRESS[0], state_port), interface)
+        self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        if interface != '0.0.0.0':
+            self.tx.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(interface))
+        self.tx.bind(('', 0))
+        self.port = self.tx.getsockname()[1]
+
+    @staticmethod
+    def listen(address, interface):
+        '''socket for a multicast address'''
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, 'SO_REUSEPORT'):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        s.bind(address)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(address[0]) + socket.inet_aton(interface))
+        s.setblocking(False)
+        return s
+
+    def send(self, command, id, data):
+        '''one CAN frame'''
+        body = struct.pack('<HI', 0, EXTENDED | command << 8 | id) + data
+        self.tx.sendto(struct.pack('<HH', MAGIC, crc16(body)) + body, self.can_address)
+
+    def receive(self):
+        '''frames of the autopilot'''
+        while True:
+            try:
+                packet, source = self.can_rx.recvfrom(100)
+            except BlockingIOError:
+                return
+            if source[1] == self.port:
+                continue
+            magic, crc, _, eid = struct.unpack('<HHHI', packet[:10])
+            if magic != MAGIC or crc != crc16(packet[4:]) or not eid & EXTENDED:
+                self.wrong += 1
+                continue
+            command, id, data = eid >> 8 & 0xFF, eid & 0xFF, packet[10:]
+            if command == RELEASE and id in self.packs:
+                self.packs[id].on_release(data)
+            elif id not in self.motors:
+                continue
+            elif command in (SET_DUTY, SET_CURRENT, SET_CURRENT_REL):
+                self.motors[id].on_command(command, data)
+            elif command == SHORT_BUFFER and data[1:] == ASK_FAULT:
+                self.send(SHORT_BUFFER, data[0], bytes([id, 1]) + ASK_FAULT[1:] + bytes([self.motors[id].fault]))
+
+    def step(self):
+        '''one millisecond'''
+        nodes = list(self.packs.values()) + list(self.motors.values())
+        amps = 2 + sum(m.amps() for m in self.motors.values())
+        for node in nodes:
+            node.step()
+        sharing = [p for p in self.packs.values() if p.state == SHARING]
+        for p in self.packs.values():
+            p.amps = amps / len(sharing) if p in sharing else 0
+        for node in nodes:
+            for command, data in node.frames(self.ms):
+                self.send(command, node.id, data)
+
+    def on_state(self):
+        '''the simulation made a step. The answer lets it go on'''
+        while True:
+            try:
+                packet, source = self.state_rx.recvfrom(2000)
+            except BlockingIOError:
+                return
+            time_us, = struct.unpack('<Q', packet[:8])
+            ms = time_us // 1000
+            if self.ms is None or not 0 <= ms - self.ms < 1000:
+                self.ms = ms    # SITL started again
+            self.receive()
+            while self.ms < ms:
+                self.ms += 1
+                self.step()
+            self.tx.sendto(struct.pack('<Q%uf' % CHANNELS, time_us, *[math.nan] * CHANNELS), source)
+
+    def command(self, line):
+        '''one line of the standard input'''
+        name, *args = line.split()
+        id = int(args[0]) if args else 0
+        if name == 'pack':
+            self.packs[id] = Pack(id, int(args[1]), *[float(a) for a in args[2:]])
+        elif name == 'remove':
+            self.packs.pop(id)
+        elif name == 'set' and args[1] in ('soc', 'max'):
+            setattr(self.packs[id], args[1], float(args[2]))
+        elif name == 'set' and args[1] in ('fault', 'deaf'):
+            setattr(self.packs[id], args[1], args[2] != '0')
+        elif name == 'motor':
+            self.motors[id] = Motor(id)
+        elif name == 'motor-off':
+            self.motors.pop(id)
+        elif name == 'motor-fault':
+            self.motors[id].fault = int(args[1])
+        elif name == 'status':
+            print(json.dumps({
+                'ms': self.ms,
+                'wrong': self.wrong,
+                'packs': {p.id: p.__dict__ for p in self.packs.values()},
+                'motors': {m.id: m.__dict__ for m in self.motors.values()},
+            }), flush=True)
+        else:
+            raise ValueError('unknown command: %s' % line)
+
+    def run(self):
+        '''until the standard input ends'''
+        text = b''
+        while True:
+            ready, _, _ = select.select([self.can_rx, self.state_rx, sys.stdin], [], [])
+            if sys.stdin in ready:
+                new = os.read(sys.stdin.fileno(), 4096)
+                if not new:
+                    return
+                *lines, text = (text + new).split(b'\n')
+                for line in lines:
+                    self.command(line.decode())
+            self.receive()
+            self.on_state()
+
+
+class Process:
+    '''the simulation as a child process, for a test'''
+    def __init__(self, number=0):
+        self.child = subprocess.Popen([sys.executable, os.path.abspath(__file__), '--bus', str(number)],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def command(self, *words):
+        '''see the text at the start of this file'''
+        self.child.stdin.write(' '.join(str(w) for w in words) + '\n')
+        self.child.stdin.flush()
+
+    def status(self):
+        '''state of all nodes'''
+        self.command('status')
+        return json.loads(self.child.stdout.readline())
+
+    def close(self):
+        '''the child stops when its input ends'''
+        self.child.stdin.close()
+        self.child.wait(timeout=10)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--bus', type=int, default=0, help='number of the CAN bus, from 0')
+    Bus(parser.parse_args().bus).run()

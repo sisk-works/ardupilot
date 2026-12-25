@@ -20,6 +20,7 @@ import vehicle_test_suite
 
 from pysim import util
 from pysim import vehicleinfo
+from pysim import vesc_bus
 from vehicle_test_suite import MAV_POS_TARGET_TYPE_MASK
 from vehicle_test_suite import AltFrame
 from vehicle_test_suite import AutoTestTimeoutException
@@ -17337,6 +17338,249 @@ return update, 200
                                  wallclock_timeout=True)
         self.progress("PPP link established: %s" % m.text.strip())
 
+    def VESCBus(self):
+        '''VESC motor controllers and battery packs on a CAN bus'''
+        bus = vesc_bus.Process()
+        try:
+            self.fly_vesc_bus(bus)
+        finally:
+            bus.close()
+
+    def assert_battery(self, number, function, **fields):
+        '''wait for a BATTERY_STATUS with these values. function is the CAN ID of the pack'''
+        # wait_message_field_values() refuses a function that is not in the enum
+        checks = ["BATTERY_STATUS.id==%u" % (number - 1), "BATTERY_STATUS.battery_function==%u" % function]
+        checks += ["abs(BATTERY_STATUS.%s-%d)<=1" % (name, value) for name, value in fields.items()]
+        return self.assert_receive_message('BATTERY_STATUS', timeout=5, condition=" and ".join(checks))
+
+    def release_pack(self, target, want_result=mavutil.mavlink.MAV_RESULT_ACCEPTED, code=0x52AD):
+        '''ask for the release of a battery pack'''
+        self.run_cmd(mavutil.mavlink.MAV_CMD_USER_1, p1=target, p2=code, want_result=want_result)
+
+    def fly_vesc_bus(self, bus):
+        '''the test VESCBus with a running simulation of the bus'''
+        FAILED = mavutil.mavlink.MAV_RESULT_FAILED
+        DENIED = mavutil.mavlink.MAV_RESULT_DENIED
+        ALL = mavutil.mavlink.MAV_BATTERY_FUNCTION_ALL
+        OK = mavutil.mavlink.MAV_BATTERY_CHARGE_STATE_OK
+        UNHEALTHY = mavutil.mavlink.MAV_BATTERY_CHARGE_STATE_UNHEALTHY
+        UNDEFINED = mavutil.mavlink.MAV_BATTERY_CHARGE_STATE_UNDEFINED
+
+        self.set_parameters({
+            "CAN_P1_DRIVER": 1,
+            "CAN_D1_PROTOCOL": 15,
+            "VESC_BM": 1 << 2,          # the throttle is servo 3
+            "VESC_PACKS": 2,
+            "VESC_PWR_LOW": 3000,
+            "BATT_MONITOR": 33,         # sum of the packs
+            "BATT2_MONITOR": 34,        # the next pack that comes
+            "BATT3_MONITOR": 34,
+            "BATT4_MONITOR": 34,
+            "BATT_CAPACITY": 20000,
+            "BATT_LOW_MAH": 5000,
+            "BATT_FS_LOW_ACT": 1,       # RTL
+            "SIM_ESC_TELEM": 0,         # the telemetry comes from the bus
+        })
+        self.customise_SITL_commandline(["--sim-periph-lockstep"])
+        self.context_collect('STATUSTEXT')
+
+        def text(t):
+            self.wait_statustext(t, check_context=True, timeout=10)
+
+        def refused(t):
+            self.assert_prearm_failure(t, other_prearm_failures_fatal=False)
+
+        self.start_subtest("Pre-arm checks and discovery")
+        refused("VESC: motor 1 (ID 1) is silent")
+        bus.command("motor", 1)
+        text("VESC: motor 1 (ID 1) found")
+        refused("VESC: 0 of 2 packs carry the bus")
+        bus.command("pack", 104, 1104, 0.9)
+        text("Pack 104: is battery 2")
+        self.delay_sim_time(1, "the pack to carry the bus")
+        refused("VESC: 1 of 2 packs carry the bus")
+        bus.command("pack", 110, 1110, 0.6)
+        text("Pack 110: is battery 3")
+        for id in 104, 110:
+            bus.command("set", id, "max", 20)
+        self.delay_sim_time(1, "the new limits")
+        refused("VESC: packs can only give 2240 W")
+        for id in 104, 110:
+            bus.command("set", id, "max", 89)
+        bus.command("motor-fault", 1, 5)
+        text("VESC: motor 1 (ID 1) fault 5")
+        refused("VESC: motor 1 (ID 1) has fault 5")
+        bus.command("motor-fault", 1, 0)
+        text("VESC: motor 1 (ID 1) fault 5 is gone")
+        bus.command("pack", 107, 1107, 0.7)
+        bus.command("set", 107, "fault", 1)
+        text("Pack 107: is battery 4")
+        text("Pack 107: fault")
+        refused("Pack 107: has a fault")
+        self.assert_battery(4, 107, charge_state=UNHEALTHY)
+        bus.command("remove", 107)
+        text("Pack 107: gone")
+
+        self.start_subtest("The total and the slots")
+        total = self.assert_battery(1, ALL, battery_remaining=75)
+        if abs(sum(v for v in total.voltages if v != 65535) - 56000) > 100:
+            raise NotAchievedException("Bad voltage of the bus: %s" % str(total))
+        pack = self.assert_battery(2, 104, battery_remaining=90, temperature=3000)
+        # 14 cells
+        if any(abs(v - 4110) > 1 for v in pack.voltages + pack.voltages_ext):
+            raise NotAchievedException("Bad cells: %s" % str(pack))
+        self.assert_battery(3, 110, battery_remaining=60)
+        self.assert_battery(4, 0, battery_remaining=-1, current_battery=-1, charge_state=UNDEFINED)
+
+        self.start_subtest("Fly with the motor")
+        self.takeoff(alt=80, mode='TAKEOFF')
+        self.change_mode('LOITER')
+        self.wait_esc_telem_rpm(3, 1000, 10000)
+        m = self.assert_receive_message('ESC_TELEMETRY_1_TO_4')
+        if m.temperature[2] != 41 or abs(m.voltage[2] - 5600) > 1 or m.current[2] < 500:
+            raise NotAchievedException("Bad ESC telemetry: %s" % str(m))
+        status = bus.status()
+        if status['motors']['1']['duty'] < 0.1 or status['wrong'] != 0:
+            raise NotAchievedException("Bad motor commands: %s" % str(status))
+
+        self.start_subtest("A release needs the option, the code and a second pack")
+        self.context_clear_collection('STATUSTEXT')
+        self.release_pack(104, want_result=FAILED)
+        text("Release refused: armed")
+        self.set_parameter("VESC_OPTIONS", 1)
+        self.release_pack(104, code=1, want_result=DENIED)
+        self.release_pack(200, want_result=DENIED)
+        self.release_pack(105, want_result=FAILED)
+        text("Pack 105: release refused, not found")
+        self.release_pack(4, want_result=FAILED)
+        text("Release refused: no pack is battery 4")
+        bus.command("set", 104, "max", 1)
+        self.delay_sim_time(0.5, "the new limit")
+        self.release_pack(110, want_result=FAILED)
+        text("Pack 110: release refused, others too weak")
+        bus.command("set", 104, "max", 89)
+
+        self.start_subtest("Swap: the pack with the lowest charge goes, new packs come")
+        bus.command("pack", 107, 1107, 0.8)
+        text("Pack 107: is battery 4")
+        self.delay_sim_time(1, "the pack to carry the bus")
+        self.release_pack(0)
+        text("Pack 110: release started")
+        text("Pack 110: off the bus")
+        text("Pack 110: released, remove it")
+        if bus.status()['packs']['110']['state'] != vesc_bus.RELEASED:
+            raise NotAchievedException("The pack is not released")
+        bus.command("remove", 110)
+        text("Pack 110: gone")
+        self.assert_battery(3, 0)
+        bus.command("pack", 119, 1119, 1.0)
+        text("Pack 119: is battery 3")
+        self.assert_battery(3, 119, battery_remaining=100)
+        self.assert_battery(1, ALL, battery_remaining=90)
+
+        self.start_subtest("Release from a mission")
+        up = 80
+        items = [
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 400, 0, up),
+            self.create_MISSION_ITEM_INT(mavutil.mavlink.MAV_CMD_USER_1, p1=2, p2=0x52AD),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 400, 400, up),
+        ]
+        self.upload_simple_relhome_mission(items)
+        item = self.download_using_mission_protocol(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)[2]
+        if (item.command, item.param1, item.param2) != (mavutil.mavlink.MAV_CMD_USER_1, 2, 0x52AD):
+            raise NotAchievedException("Bad mission item: %s" % str(item))
+        self.set_current_waypoint(1, check_afterwards=False)
+        self.change_mode('AUTO')
+        self.wait_statustext("Pack 104: released, remove it", check_context=True, timeout=120)
+        bus.command("remove", 104)
+        text("Pack 104: gone")
+        items[1].param2 = 1
+        try:
+            self.upload_simple_relhome_mission(items)
+        except NotAchievedException as e:
+            if "MAV_MISSION_INVALID_PARAM2" not in str(e) and "type : 9" not in str(e):
+                raise
+        else:
+            raise NotAchievedException("A mission item with a wrong code was accepted")
+
+        self.start_subtest("No swap was an alarm")
+        self.assert_mode_is('AUTO')
+        bad = [m.text for m in self.context_collection('STATUSTEXT')
+               if "lost" in m.text or "fault" in m.text or "Battery" in m.text or "only give" in m.text]
+        if bad:
+            raise NotAchievedException("Alarms: %s" % str(bad))
+
+        self.start_subtest("A silent motor controller")
+        bus.command("motor-off", 1)
+        text("VESC: motor 1 (ID 1) is silent")
+        self.delay_sim_time(2, "a failsafe that must not come")
+        self.assert_mode_is('AUTO')
+        bus.command("motor", 1)
+        text("VESC: motor 1 (ID 1) found")
+
+        self.start_subtest("A lost pack")
+        bus.command("remove", 119)
+        text("Pack 119: lost")
+        self.wait_mode('RTL')
+        self.assert_battery(3, 119, charge_state=UNHEALTHY)
+        self.release_pack(107, want_result=FAILED)
+        text("Pack 107: release refused, no other pack")
+
+        self.start_subtest("Too little power")
+        bus.command("pack", 100, 1100, 0.8)
+        text("Pack 100: is battery 2")
+        self.change_mode('LOITER')
+        for id in 100, 107:
+            bus.command("set", id, "max", 20)
+        text("Packs can only give 2240 W")
+        self.wait_mode('RTL')
+        for id in 100, 107:
+            bus.command("set", id, "max", 89)
+
+        self.start_subtest("Low charge")
+        self.change_mode('LOITER')
+        for id in 100, 107:
+            bus.command("set", id, "soc", 0.2)
+        text("Battery 1 is low")
+        self.wait_mode('RTL')
+        self.fly_home_land_and_disarm()
+        self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+
+        self.start_subtest("Charged packs, and the failsafes work again without a new start")
+        for id in 100, 107:
+            bus.command("remove", id)
+        self.delay_sim_time(2, "the old packs to go")
+        for id in 101, 102:
+            bus.command("pack", id, 1000 + id, 1.0)
+        text("Pack 101: is battery 3")    # it was free
+        text("Pack 102: is battery 2")    # the pack that was lost first
+        self.delay_sim_time(3, "the new packs to carry the bus")
+        self.assert_battery(1, ALL, battery_remaining=100, charge_state=OK)
+        self.change_mode('MANUAL')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.context_clear_collection('STATUSTEXT')
+        for id in 101, 102:
+            bus.command("set", id, "soc", 0.2)
+        text("Battery 1 is low")
+        for id in 101, 102:
+            bus.command("remove", id)
+        text("Pack 101: lost")
+        text("Pack 102: lost")
+        text("No pack carries the bus")
+        self.disarm_vehicle(force=True)
+
+        self.start_subtest("The log has the ID of the pack in each battery")
+        seen = set()
+        dfreader = self.dfreader_for_current_onboard_log()
+        while True:
+            m = dfreader.recv_match(type='VPCK')
+            if m is None:
+                break
+            seen.add((m.Inst, m.ID, m.Ser))
+        if not {(2, 101, 1101), (1, 102, 1102)}.issubset(seen):
+            raise NotAchievedException("Bad packs in the log: %s" % str(seen))
+
     def tests1c(self):
         '''return list of all tests'''
         ret = ([
@@ -17412,6 +17656,7 @@ return update, 200
             self.UTMGlobalPosition,
             self.UTMGlobalPositionWaypoint,
             self.PPPPeriph,
+            self.VESCBus,
             self.steplessAHRSSwitch,
             self.DO_REPOSITION_mode_change_refused,
             self.JSONAirData,
