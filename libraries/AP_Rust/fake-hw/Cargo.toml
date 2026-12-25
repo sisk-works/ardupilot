@@ -3,7 +3,7 @@ name = "fake-hw"
 description = "Test tool: sensors, IO processor and CAN buses for a program without hardware"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.88"
 license.workspace = true
 
 [lib]

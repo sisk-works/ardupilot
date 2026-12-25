@@ -3,7 +3,7 @@ name = "flight-core"
 description = "Logic between a Linux autopilot and its IO processor. no_std, no heap, no unsafe."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.88"
 license.workspace = true
 
 [dependencies]
