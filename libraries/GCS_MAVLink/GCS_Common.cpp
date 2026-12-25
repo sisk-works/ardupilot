@@ -6176,7 +6176,7 @@ void GCS_MAVLINK::send_sys_status()
     float battery_current;
     const int8_t battery_remaining = battery_remaining_pct(AP_BATT_PRIMARY_INSTANCE);
 
-    if (battery.healthy() && battery.current_amps(battery_current)) {
+    if (battery.healthy(AP_BATT_PRIMARY_INSTANCE) && battery.current_amps(battery_current)) {
         battery_current = constrain_float(battery_current * 100,-INT16_MAX,INT16_MAX);
     } else {
         battery_current = -1;
