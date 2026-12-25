@@ -28,8 +28,11 @@ RUST_TARGETS = {
     'arm-none-eabi': 'thumbv7em-none-eabihf',
 }
 
-# the same as rust-version in libraries/AP_Rust/Cargo.toml
-RUST_VERSION = (1, 82)
+# the same as rust-version in the Cargo.toml of these crates in libraries/AP_Rust
+RUST_VERSION = {
+    'ap_vesc_rust': (1, 82),
+    'ap_linux_rust': (1, 88),
+}
 
 
 @feature('linux_ap_program', 'ch_ap_program', 'sitl_ap_program')
@@ -40,15 +43,15 @@ def link_rust(self):
         self.link_task.set_inputs(self.bld.bldnode.find_or_declare('rust/%s.o' % self.env.AP_RUST_CRATE))
 
 
-def problem(cfg, target):
+def problem(cfg, target, crate='ap_vesc_rust'):
     '''text that says why this computer can not build the Rust code, or None'''
     if not cfg.find_program('cargo', var='CARGO', mandatory=False):
         return 'cargo not found'
     try:
         version = subprocess.check_output(['rustc', '--version'], text=True)
         numbers = tuple(int(n) for n in re.search(r'(\d+)\.(\d+)', version).groups())
-        if numbers < RUST_VERSION:
-            return 'Rust %u.%u is necessary, found %u.%u' % (RUST_VERSION + numbers)
+        if numbers < RUST_VERSION[crate]:
+            return 'Rust %u.%u is necessary, found %u.%u' % (RUST_VERSION[crate] + numbers)
         args = ['--target', target] if target else []
         lib = subprocess.check_output(['rustc', '--print', 'target-libdir'] + args, text=True).strip()
     except (OSError, subprocess.CalledProcessError, AttributeError) as e:
@@ -66,10 +69,10 @@ def setup(cfg, toolchain, linux=False):
     if toolchain == 'arm-none-eabi' and env.CORTEX not in ('cortex-m4', 'cortex-m7'):
         cfg.fatal("No Rust target for %s" % env.CORTEX)
     target = RUST_TARGETS[toolchain]
-    error = problem(cfg, target)
+    crate = 'ap_linux_rust' if linux else 'ap_vesc_rust'
+    error = problem(cfg, target, crate)
     if error:
         cfg.fatal("libraries/AP_Rust: %s" % error)
-    crate = 'ap_linux_rust' if linux else 'ap_vesc_rust'
     env.AP_RUST_CRATE = crate
     env.AP_RUST_ARGS = ['--target', target] if target else []
     env.AP_RUST_LIB = '%srelease/lib%s.a' % (target + '/' if target else '', crate)
