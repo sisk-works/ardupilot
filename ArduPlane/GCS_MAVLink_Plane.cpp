@@ -756,6 +756,19 @@ MAV_RESULT GCS_MAVLINK_Plane::handle_command_int_packet(const mavlink_command_in
     case MAV_CMD_DO_CHANGE_SPEED:
         return handle_command_DO_CHANGE_SPEED(packet);
 
+#if AP_RANGEFINDER_ENABLED
+    case MAV_CMD_DO_SET_MODE:
+        // when a companion computer ends its approach, the mission must
+        // not go on with the waypoints of this approach
+        if (option_enabled(Option::COMPANION) &&
+            uint32_t(packet.param2) == uint32_t(Mode::Number::AUTO) &&
+            plane.mode_guided.can_go_around()) {
+            plane.mode_guided.go_around("companion computer");
+            return plane.control_mode == &plane.mode_auto ? MAV_RESULT_ACCEPTED : MAV_RESULT_FAILED;
+        }
+        return GCS_MAVLINK::handle_command_int_packet(packet, msg);
+#endif
+
 #if HAL_PARACHUTE_ENABLED
     case MAV_CMD_DO_PARACHUTE:
         return handle_MAV_CMD_DO_PARACHUTE(packet);

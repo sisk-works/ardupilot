@@ -391,6 +391,10 @@ public:
 #if AP_RANGEFINDER_ENABLED
     // true when the aircraft is so low that the go-around checks are active
     bool go_around_active() const;
+    // true in flight in GUIDED when GUIDED_GA_TAG is set
+    bool can_go_around() const;
+    // fly the mission from GUIDED_GA_TAG, or RTL without this tag
+    void go_around(const char *reason);
 #endif
 
 #if AP_PLANE_SYSTEMID_ENABLED
@@ -414,7 +418,6 @@ private:
     bool lidar_height(float &height) const;
     // reason for a go-around, or nullptr
     const char *check_low_approach();
-    void go_around(const char *reason);
     uint32_t entered_ms;
     // the last value of the rangefinder was below GUIDED_GA_BELOW
     bool lidar_low;

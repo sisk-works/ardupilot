@@ -45,6 +45,13 @@ bool ModeGuided::lidar_height(float &height) const
     return true;
 }
 
+bool ModeGuided::can_go_around() const
+{
+    // AVOID_ADSB also uses this mode
+    return plane.g2.guided_ga_tag > 0 && plane.control_mode == this &&
+           plane.arming.is_armed() && plane.is_flying();
+}
+
 bool ModeGuided::go_around_active() const
 {
     const float below = plane.g2.guided_ga_below;
@@ -60,8 +67,7 @@ bool ModeGuided::go_around_active() const
 const char *ModeGuided::check_low_approach()
 {
     const auto &g2 = plane.g2;
-    // AVOID_ADSB also uses this mode
-    if (g2.guided_ga_tag <= 0 || plane.control_mode != this || !plane.arming.is_armed() || !plane.is_flying()) {
+    if (!can_go_around()) {
         return nullptr;
     }
     float height;

@@ -1324,7 +1324,7 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
 
     // @Param: GUIDED_GA_TAG
     // @DisplayName: Guided go-around jump tag
-    // @Description: Number of the JUMP_TAG in the mission where a go-around starts. In GUIDED and lower than GUIDED_GA_BELOW, the aircraft leaves GUIDED and flies the mission from this tag when the roll requests of the companion computer stop, when the downward rangefinder has no value, or when it is lower than GUIDED_GA_MIN. Without this tag in the mission the go-around is an RTL. 0 is no go-around.
+    // @Description: Number of the JUMP_TAG in the mission where a go-around starts. In GUIDED and lower than GUIDED_GA_BELOW, the aircraft leaves GUIDED and flies the mission from this tag when the roll requests of the companion computer stop, when the downward rangefinder has no value, or when it is lower than GUIDED_GA_MIN. At any height in flight, a change from GUIDED to AUTO that comes from a port with the Companion option of MAVx_OPTIONS also starts at this tag. Without this tag in the mission the go-around is an RTL. 0 is no go-around.
     // @Range: 0 32767
     // @User: Standard
     AP_GROUPINFO("GUIDED_GA_TAG", 42, ParametersG2, guided_ga_tag, 0),
