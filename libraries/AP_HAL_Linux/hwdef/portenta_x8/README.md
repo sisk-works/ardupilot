@@ -129,38 +129,17 @@ A normal stop of the program (SIGTERM) in flight also starts the backup control.
 
 ## Motors and battery packs on CAN 2
 
-`AP_VESCCAN` commands motor controllers with the VESC protocol. Set
-`CAN_D2_PROTOCOL` = 15 (this is the default here) and:
-
-| Parameter | Value |
-|---|---|
-| `VESC_BM` | mask of the servo outputs that are VESC motors |
-| `VESC_ID` | CAN ID of the first motor, the others follow |
-| `VESC_MODE` | 0 duty, 1 current, 3 ERPM, 10 part of the maximum current |
-| `VESC_SCALE` | A or ERPM at full throttle for modes 1 and 3 |
-| `VESC_RATE` | commands each second. The controllers stop without commands, so keep the time limit in the controller above 3 periods |
-| `VESC_POLES` | motor poles, for the RPM in the telemetry |
-| `VESC_RV` | mask of motors that turn in both directions |
-
-In the controllers switch on the CAN status messages 1, 4 and 5.
-
-`BATT_MONITOR` = 33 reads battery packs that send VESC BMS frames.
-`BATT_SERIAL_NUM` is the CAN ID of the pack (100 or more), or -1 for the sum of
-all packs.
-
-`MAV_CMD_USER_1` with param1 = CAN ID of the pack and param2 = 21165 (0x52AD)
-switches a pack off so that a person can remove it. The program refuses it when
-the aircraft is armed (`VESC_OPTIONS` bit 0 changes this) and when no other pack
-carries the load. It sends two frames with a pause between them, and reports the
-result.
+`CAN_D2_PROTOCOL` = 15 is the default here. The parameters, the battery packs,
+the failsafes and the release of a pack are in `libraries/AP_VESCCAN/README.md`.
 
 ## Tests
 
     ./waf configure --board portenta_x8 --toolchain native
-    ./waf --targets bin/arduplane,tests/test_rust,examples/RTBench
+    ./waf --targets bin/arduplane,tests/test_rust,tests/test_vesc,examples/RTBench
     (cd libraries/AP_Rust && cargo test)
 
-- `tests/test_rust`: C interface, link frames, VESC frames, battery packs.
+- `tests/test_rust`: C interface of the link to the IO processor and of the backup control.
+- `tests/test_vesc`: C interface of the motor controllers and the battery packs.
 - `examples/RTBench`: locks, waits, periodic threads, CAN and SPI of the HAL.
   Run it as root on the board.
 - `libraries/AP_Rust/fake-hw` is a library for `LD_PRELOAD` that has the sensors and the CAN
