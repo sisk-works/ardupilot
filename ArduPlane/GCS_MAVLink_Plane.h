@@ -36,6 +36,9 @@ protected:
 
     bool persist_streamrates() const override { return true; }
 
+    bool companion_may_send(const mavlink_message_t &msg) const override;
+    bool companion_may_command(uint16_t command, float param1, float param2) const override;
+
     uint64_t capabilities() const override;
 
     void send_nav_controller_output() const override;

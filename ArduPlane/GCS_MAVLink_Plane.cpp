@@ -1001,6 +1001,51 @@ void GCS_MAVLINK_Plane::handle_message(const mavlink_message_t &msg)
     } // end switch
 } // end handle mavlink
 
+/*
+  a companion computer can steer in GUIDED: roll, height and course
+ */
+bool GCS_MAVLINK_Plane::companion_may_send(const mavlink_message_t &msg) const
+{
+    if (msg.msgid == MAVLINK_MSG_ID_SET_ATTITUDE_TARGET) {
+        // only roll, see the mask in handle_set_attitude_target()
+        return (mavlink_msg_set_attitude_target_get_type_mask(&msg) & 0b11000111) == 0b11000110;
+    }
+    return GCS_MAVLINK::companion_may_send(msg);
+}
+
+bool GCS_MAVLINK_Plane::companion_may_command(uint16_t command, float param1, float param2) const
+{
+    switch (command) {
+    case MAV_CMD_GUIDED_CHANGE_ALTITUDE:
+    case MAV_CMD_GUIDED_CHANGE_HEADING:
+        // these do nothing in other modes
+        return true;
+    case MAV_CMD_DO_SET_MODE: {
+        // the operator and the failsafes can take the aircraft away with any other mode
+        if ((plane.control_mode != &plane.mode_auto && plane.control_mode != &plane.mode_guided) ||
+            (uint8_t(param1) & MAV_MODE_FLAG_CUSTOM_MODE_ENABLED) == 0) {
+            return false;
+        }
+        if (uint32_t(param2) == uint32_t(Mode::Number::AUTO)) {
+            return true;
+        }
+        // GUIDED must not end a takeoff, a landing, a go-around or a
+        // failsafe. A failsafe of a battery lands or changes the mode
+        return uint32_t(param2) == uint32_t(Mode::Number::GUIDED) &&
+               plane.flight_stage == AP_FixedWing::FlightStage::NORMAL &&
+#if AP_RANGEFINDER_ENABLED
+               !plane.mode_guided.go_around_active() &&
+#endif
+               !plane.mission.get_in_landing_sequence_flag() &&
+#if AP_FENCE_ENABLED
+               plane.fence.get_breaches() == 0 &&
+#endif
+               plane.failsafe.state == FAILSAFE_NONE;
+    }
+    }
+    return GCS_MAVLINK::companion_may_command(command, param1, param2);
+}
+
 void GCS_MAVLINK_Plane::handle_set_attitude_target(const mavlink_message_t &msg)
     {
         // Only allow companion computer (or other external controller) to
