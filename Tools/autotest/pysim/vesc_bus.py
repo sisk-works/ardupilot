@@ -16,6 +16,8 @@ SITL waits for it. Commands come as lines on the standard input:
   winch-snag METRES         the line does not come in more than this. "none" removes it
   winch-catch ID SERIAL SOC a pack hangs on the hook, 2 m of its line go on the reel
   winch-off
+  backup VOLT               a power board on the next bus reports its battery with DroneCAN
+  backup-off
   status                    prints one line with JSON
 
 AP_FLAKE8_CLEAN
@@ -44,6 +46,10 @@ V_TOT, I_IN, V_CELL, SOC_SOH_TEMP_STAT = 38, 39, 41, 45
 SHARE, RELEASE = 200, 201
 RELEASE_KEY = b'\x52\xAD'
 ASK_FAULT = b'\x00\x32\x00\x00\x80\x00'
+
+# message of DroneCAN: uavcan.equipment.power.BatteryInfo
+BATTERY_INFO, BATTERY_INFO_SIGNATURE = 1092, 0x249C26548A711966
+BACKUP_NODE, BACKUP_BATTERY = 42, 9
 
 CHECK, MATCH, SHARING, LEAVE, RELEASED, FAULT = 1, 3, 4, 5, 6, 7
 CELLS = 14
@@ -218,16 +224,32 @@ class Winch(Motor):
             yield STATUS_5, struct.pack('>ihh', round(self.line * self.steps), 560, 0)
 
 
+def battery_info(volt, transfer):
+    '''frames of one BatteryInfo: 4 cells, 40 Wh, half full'''
+    data = struct.pack('<7e', 298.0, volt, 0.0, 0.0, 20.0, 40.0, 0.0)
+    # no flags, health 100 %, charge 50 %, deviation 0 %
+    data += (100 << 14 | 50 << 7).to_bytes(4, 'big')
+    data += struct.pack('<BI', BACKUP_BATTERY, 0) + b'backup'
+    data = struct.pack('<H', crc16(struct.pack('<Q', BATTERY_INFO_SIGNATURE) + data)) + data
+    chunks = [data[i:i+7] for i in range(0, len(data), 7)]
+    for i, chunk in enumerate(chunks):
+        tail = 0x80 * (i == 0) | 0x40 * (i == len(chunks) - 1) | 0x20 * (i % 2) | transfer % 32
+        yield chunk + bytes([tail])
+
+
 class Bus:
     '''all nodes and the sockets'''
     def __init__(self, number):
         self.packs = {}
         self.motors = {}
         self.winch = None
+        self.backup = None      # V
         self.ms = None
         self.wrong = 0
         interface = os.environ.get('SITL_MULTICAST_IF_ADDR') or '0.0.0.0'
-        self.can_address = (CAN_ADDRESS[0] % number, int(os.environ.get('SITL_CAN_MCAST_PORT') or CAN_ADDRESS[1]))
+        port = int(os.environ.get('SITL_CAN_MCAST_PORT') or CAN_ADDRESS[1])
+        self.can_address = (CAN_ADDRESS[0] % number, port)
+        self.dronecan_address = (CAN_ADDRESS[0] % (number + 1), port)
         self.can_rx = self.listen(self.can_address, interface)
         state_port = int(os.environ.get('SITL_MCAST_STATE_PORT') or STATE_ADDRESS[1])
         self.state_rx = self.listen((STATE_ADDRESS[0], state_port), interface)
@@ -251,8 +273,12 @@ class Bus:
 
     def send(self, command, id, data):
         '''one CAN frame'''
-        body = struct.pack('<HI', 0, EXTENDED | command << 8 | id) + data
-        self.tx.sendto(struct.pack('<HH', MAGIC, crc16(body)) + body, self.can_address)
+        self.send_to(self.can_address, command << 8 | id, data)
+
+    def send_to(self, address, eid, data):
+        '''one CAN frame on one of the buses'''
+        body = struct.pack('<HI', 0, EXTENDED | eid) + data
+        self.tx.sendto(struct.pack('<HH', MAGIC, crc16(body)) + body, address)
 
     def receive(self):
         '''frames of the autopilot'''
@@ -298,6 +324,9 @@ class Bus:
         for node in nodes:
             for command, data in node.frames(self.ms):
                 self.send(command, node.id, data)
+        if self.backup is not None and self.ms % 500 == 0:
+            for data in battery_info(self.backup, self.ms // 500):
+                self.send_to(self.dronecan_address, 20 << 24 | BATTERY_INFO << 8 | BACKUP_NODE, data)
 
     def on_state(self):
         '''the simulation made a step. The answer lets it go on'''
@@ -343,6 +372,10 @@ class Bus:
             self.winch.catch = (id, int(args[1]), float(args[2]))
         elif name == 'winch-off':
             self.winch = None
+        elif name == 'backup':
+            self.backup = float(args[0])
+        elif name == 'backup-off':
+            self.backup = None
         elif name == 'status':
             print(json.dumps({
                 'ms': self.ms,

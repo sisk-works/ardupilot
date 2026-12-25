@@ -38,6 +38,70 @@ SITL_START_HEADING = 354
 WIND = "0,180,0.2"  # speed,direction,variance
 
 
+class Companion:
+    '''a computer on the third MAVLink port of the vehicle'''
+    def __init__(self, test, source_system=1, source_component=191):
+        self.test = test
+        self.link = mavutil.mavlink_connection(
+            test.sitl_serial_endpoint(2),
+            robust_parsing=True,
+            source_system=source_system,
+            source_component=source_component,
+        )
+        self.send = self.link.mav.send
+        self.received = []
+        self.roll = None        # degrees. It asks for this with each ATTITUDE of the first link
+        test.install_message_hook_context(self.on_message)
+
+    def on_message(self, mav, m):
+        '''for each message on the first link'''
+        while self.link is not None:
+            received = self.link.recv_msg()
+            if received is None:
+                break
+            self.received.append(received)
+        if self.link is not None and self.roll is not None and m.get_type() == 'ATTITUDE':
+            self.ask_roll(self.roll)
+
+    def close(self):
+        '''the messages of the first link go on'''
+        self.link.close()
+        self.link = None
+
+    def ask_roll(self, roll, mask=0b11000110):
+        '''the mask is the one that ArduPlane reads for "only roll"'''
+        q = quaternion.Quaternion([math.radians(roll), 0, 0])
+        self.send(self.link.mav.set_attitude_target_encode(0, 1, 1, mask, list(q.q), 0, 0, 0, 0))
+
+    def ask_height(self, height):
+        '''m above home'''
+        self.command(mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_ALTITUDE, z=height, as_int=True)
+
+    def command(self, command, p1=0, p2=0, z=0, as_int=False, source=1, target=1, want=mavutil.mavlink.MAV_RESULT_ACCEPTED):
+        '''send a command and check the answer'''
+        self.received.clear()
+        self.link.mav.srcSystem = source
+        if as_int:
+            frame = mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT
+            self.link.mav.command_int_send(target, 1, frame, command, 0, 0, p1, p2, 0, 0, 0, 0, z)
+        else:
+            self.link.mav.command_long_send(target, 1, command, 0, p1, p2, 0, 0, 0, 0, z)
+        self.link.mav.srcSystem = 1
+        ack = self.wait('COMMAND_ACK', lambda m: m.command == command)
+        if ack.result != want:
+            raise NotAchievedException("Command %u from %u: result %u, want %u" % (command, source, ack.result, want))
+
+    def wait(self, name, condition=lambda m: True, timeout=5):
+        '''wait for a message on this port'''
+        tstart = self.test.get_sim_time()
+        while self.test.get_sim_time_cached() - tstart < timeout:
+            for m in self.received:
+                if m.get_type() == name and condition(m):
+                    return m
+            self.test.get_sim_time(drain_mav=False)
+        raise NotAchievedException("The companion computer got no %s" % name)
+
+
 class AutoTestPlane(vehicle_test_suite.TestSuite):
     @staticmethod
     def get_not_armable_mode_list():
@@ -17346,12 +17410,20 @@ return update, 200
         finally:
             bus.close()
 
-    def assert_battery(self, number, function, **fields):
-        '''wait for a BATTERY_STATUS with these values. function is the CAN ID of the pack'''
-        # wait_message_field_values() refuses a function that is not in the enum
+    def assert_battery(self, number, function=mavutil.mavlink.MAV_BATTERY_FUNCTION_ALL, **fields):
+        '''wait for a BATTERY_STATUS with these values'''
         checks = ["BATTERY_STATUS.id==%u" % (number - 1), "BATTERY_STATUS.battery_function==%u" % function]
         checks += ["abs(BATTERY_STATUS.%s-%d)<=1" % (name, value) for name, value in fields.items()]
         return self.assert_receive_message('BATTERY_STATUS', timeout=5, condition=" and ".join(checks))
+
+    def assert_pack(self, number, pack, **fields):
+        '''wait for the name of the pack in a slot, and for a BATTERY_STATUS with these values. 0 is an empty slot'''
+        name = "Pack %u" % pack if pack else ""
+        self.assert_receive_message('SMART_BATTERY_INFO', timeout=20, condition=(
+            "SMART_BATTERY_INFO.id==%u and SMART_BATTERY_INFO.device_name=='%s'" % (number - 1, name)))
+        ALL = mavutil.mavlink.MAV_BATTERY_FUNCTION_ALL
+        UNKNOWN = mavutil.mavlink.MAV_BATTERY_FUNCTION_UNKNOWN
+        return self.assert_battery(number, ALL if pack else UNKNOWN, **fields)
 
     def release_pack(self, target, want_result=mavutil.mavlink.MAV_RESULT_ACCEPTED, code=0x52AD):
         '''ask for the release of a battery pack'''
@@ -17373,7 +17445,6 @@ return update, 200
         '''the test VESCBus with a running simulation of the bus'''
         FAILED = mavutil.mavlink.MAV_RESULT_FAILED
         DENIED = mavutil.mavlink.MAV_RESULT_DENIED
-        ALL = mavutil.mavlink.MAV_BATTERY_FUNCTION_ALL
         OK = mavutil.mavlink.MAV_BATTERY_CHARGE_STATE_OK
         UNHEALTHY = mavutil.mavlink.MAV_BATTERY_CHARGE_STATE_UNHEALTHY
         UNDEFINED = mavutil.mavlink.MAV_BATTERY_CHARGE_STATE_UNDEFINED
@@ -17429,20 +17500,20 @@ return update, 200
         text("Pack 107: is battery 4")
         text("Pack 107: fault")
         refused("Pack 107: has a fault")
-        self.assert_battery(4, 107, charge_state=UNHEALTHY)
+        self.assert_pack(4, 107, charge_state=UNHEALTHY)
         bus.command("remove", 107)
         text("Pack 107: gone")
 
         self.start_subtest("The total and the slots")
-        total = self.assert_battery(1, ALL, battery_remaining=75)
+        total = self.assert_battery(1, battery_remaining=75)
         if abs(sum(v for v in total.voltages if v != 65535) - 56000) > 100:
             raise NotAchievedException("Bad voltage of the bus: %s" % str(total))
-        pack = self.assert_battery(2, 104, battery_remaining=90, temperature=3000)
+        pack = self.assert_pack(2, 104, battery_remaining=90, temperature=3000)
         # 14 cells
         if any(abs(v - 4110) > 1 for v in pack.voltages + pack.voltages_ext):
             raise NotAchievedException("Bad cells: %s" % str(pack))
-        self.assert_battery(3, 110, battery_remaining=60)
-        self.assert_battery(4, 0, battery_remaining=-1, current_battery=-1, charge_state=UNDEFINED)
+        self.assert_pack(3, 110, battery_remaining=60)
+        self.assert_pack(4, 0, battery_remaining=-1, current_battery=-1, charge_state=UNDEFINED)
 
         self.start_subtest("Fly with the motor")
         self.takeoff(alt=80, mode='TAKEOFF')
@@ -17484,11 +17555,11 @@ return update, 200
             raise NotAchievedException("The pack is not released")
         bus.command("remove", 110)
         text("Pack 110: gone")
-        self.assert_battery(3, 0)
+        self.assert_pack(3, 0)
         bus.command("pack", 119, 1119, 1.0)
         text("Pack 119: is battery 3")
-        self.assert_battery(3, 119, battery_remaining=100)
-        self.assert_battery(1, ALL, battery_remaining=90)
+        self.assert_pack(3, 119, battery_remaining=100)
+        self.assert_battery(1, battery_remaining=90)
 
         self.start_subtest("Release from a mission")
         up = 80
@@ -17534,7 +17605,7 @@ return update, 200
         bus.command("remove", 119)
         text("Pack 119: lost")
         self.wait_mode('RTL')
-        self.assert_battery(3, 119, charge_state=UNHEALTHY)
+        self.assert_pack(3, 119, charge_state=UNHEALTHY)
         self.release_pack(107, want_result=FAILED)
         text("Pack 107: release refused, no other pack")
 
@@ -17555,9 +17626,9 @@ return update, 200
         bus.command("set", 100, "fault", 1)
         text("Pack 100: fault")
         self.wait_mode('RTL')
-        self.assert_battery(2, 100, charge_state=UNHEALTHY)
+        self.assert_pack(2, 100, charge_state=UNHEALTHY)
         bus.command("set", 100, "fault", 0)
-        self.assert_battery(2, 100, charge_state=OK)
+        self.assert_pack(2, 100, charge_state=OK)
         if any("lost" in m.text for m in self.context_collection('STATUSTEXT')):
             raise NotAchievedException("A pack with a fault is not a lost pack")
 
@@ -17579,7 +17650,7 @@ return update, 200
         text("Pack 101: is battery 3")    # it was free
         text("Pack 102: is battery 2")    # the pack that was lost first
         self.delay_sim_time(3, "the new packs to carry the bus")
-        self.assert_battery(1, ALL, battery_remaining=100, charge_state=OK)
+        self.assert_battery(1, battery_remaining=100, charge_state=OK)
         self.change_mode('MANUAL')
         self.wait_ready_to_arm()
         self.arm_vehicle()
@@ -17801,6 +17872,478 @@ return update, 200
         if first['line'] < 1 or last['line'] != first['line'] or last['commands'] != first['commands']:
             raise NotAchievedException("The winch moved after a start: %s then %s" % (str(first), str(last)))
 
+    def BackupBattery(self):
+        '''battery of the power board, with DroneCAN on the second CAN bus'''
+        bus = vesc_bus.Process()
+        try:
+            self.fly_backup_battery(bus)
+        finally:
+            bus.close()
+
+    def fly_backup_battery(self, bus):
+        '''the test BackupBattery with a running simulation of the buses'''
+        self.set_parameters({
+            "CAN_P2_DRIVER": 2,
+            "CAN_D2_PROTOCOL": 1,
+            "BATT_LOW_VOLT": 11,
+            "BATT_LOW_TIMER": 1,
+            "BATT_FS_LOW_ACT": 1,       # RTL
+            "BATT5_MONITOR": 8,
+        })
+        self.customise_SITL_commandline(["--sim-periph-lockstep"])
+        self.set_parameters({
+            "BATT5_SERIAL_NUM": 9,
+            "BATT5_ARM_VOLT": 15,
+            "BATT5_LOW_VOLT": 13,
+            "BATT5_LOW_TIMER": 10,
+        })
+        self.reboot_sitl()
+        self.context_collect('STATUSTEXT')
+
+        def refused(t):
+            self.assert_prearm_failure(t, other_prearm_failures_fatal=False)
+
+        def text(t):
+            self.wait_statustext(t, check_context=True, timeout=30)
+
+        self.start_subtest("Pre-arm checks")
+        refused("Battery 5 unhealthy")
+        bus.command("backup", 14)
+        self.delay_sim_time(2, "the battery")
+        refused("Battery 5 below minimum arming voltage")
+        bus.command("backup", 16)
+        self.assert_receive_message('BATTERY_STATUS', timeout=10, condition=(
+            "BATTERY_STATUS.id==4 and BATTERY_STATUS.voltages[0]==16000 and BATTERY_STATUS.battery_remaining==50"))
+
+        self.start_subtest("A backup battery that is lost or low starts no failsafe")
+        self.takeoff(alt=60, mode='TAKEOFF')
+        self.change_mode('LOITER')
+        bus.command("backup-off")
+        text("Battery 5 is missing, last: 16.00V")
+        self.delay_sim_time(5, "a failsafe that must not come")
+        self.assert_mode_is('LOITER')
+        m = self.assert_receive_message('SYS_STATUS')
+        if m.current_battery < 0 or m.voltage_battery < 11000:
+            raise NotAchievedException("The values of battery 1 are gone: %s" % str(m))
+        bus.command("backup", 12.5)
+        text("Battery 5 is low 12.50V")
+        self.delay_sim_time(5, "a failsafe that must not come")
+        self.assert_mode_is('LOITER')
+
+        self.start_subtest("The failsafe of battery 1 still works")
+        self.set_parameter("SIM_BATT_VOLTAGE", 10)
+        text("Battery 1 is low")
+        self.wait_mode('RTL')
+        self.fly_home_land_and_disarm()
+
+    def CompanionPort(self):
+        '''a MAVLink port that permits only a short list of messages'''
+        mav = mavutil.mavlink
+        DENIED = mav.MAV_RESULT_DENIED
+        self.set_parameters({
+            "MAV_GCS_SYSID": self.mav.source_system,
+            "FENCE_ACTION": 1,
+            "RTL_ALTITUDE": 90,
+            "MAV3_RAW_SENS": 1,
+        })
+        self.reboot_sitl()
+        self.wait_ready_to_arm()
+        self.upload_simple_relhome_mission([
+            (mav.MAV_CMD_NAV_TAKEOFF, 0, 0, 50),
+            (mav.MAV_CMD_NAV_WAYPOINT, 400, 0, 50),
+            (mav.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0, 0),
+        ])
+        here = self.get_location()
+        self.upload_fences_from_locations([(mav.MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION, {
+            "radius": 2000,
+            "loc": here,
+        })])
+        self.context_collect('STATUSTEXT')
+        companion = Companion(self)
+        m = companion.link.mav
+        gcs = self.mav.source_system
+
+        def state():
+            '''what a companion computer must not change'''
+            items = []
+            for kind, first in (mav.MAV_MISSION_TYPE_MISSION, 1), (mav.MAV_MISSION_TYPE_FENCE, 0):
+                # item 0 of the mission is home, which moves with the position
+                items += [(i.command, i.x, i.y, i.z) for i in self.download_using_mission_protocol(kind)[first:]]
+            rc = self.assert_receive_message('RC_CHANNELS')
+            return (
+                self.get_parameters(["RTL_ALTITUDE", "MAV3_RAW_SENS", "MAV3_OPTIONS"]),
+                items,
+                self.assert_receive_message('MISSION_CURRENT').seq,
+                self.armed(),
+                self.mav.messages['HEARTBEAT'].custom_mode,
+                [getattr(rc, "chan%u_raw" % i) for i in range(1, 9)],
+            )
+
+        self.start_subtest("Without the option the port can change the mission and parameters")
+        self.change_mode('MANUAL')
+        before = state()
+        companion.send(m.param_set_encode(1, 1, b"RTL_ALTITUDE", 77, mav.MAV_PARAM_TYPE_REAL32))
+        companion.send(m.request_data_stream_encode(1, 1, mav.MAV_DATA_STREAM_RAW_SENSORS, 7, 1))
+        companion.command(mav.MAV_CMD_DO_SET_MODE, 1, 5)
+        self.wait_mode('FBWA')
+        self.wait_parameter_value("RTL_ALTITUDE", 77)
+        self.wait_parameter_value("MAV3_RAW_SENS", 7)
+        self.change_mode('MANUAL')
+        self.set_parameters({
+            "RTL_ALTITUDE": before[0]["RTL_ALTITUDE"],
+            "MAV3_RAW_SENS": before[0]["MAV3_RAW_SENS"],
+            "MAV3_OPTIONS": 32,
+        })
+        before = state()
+
+        self.start_subtest("What the companion computer needs")
+        self.context_clear_collection('STATUSTEXT')
+        companion.send(m.heartbeat_encode(mav.MAV_TYPE_ONBOARD_CONTROLLER, mav.MAV_AUTOPILOT_INVALID, 0, 0, 0))
+        companion.send(m.timesync_encode(0, 12345))
+        companion.wait('TIMESYNC', lambda t: t.ts1 == 12345)
+        companion.command(mav.MAV_CMD_SET_MESSAGE_INTERVAL, mav.MAVLINK_MSG_ID_DISTANCE_SENSOR, 100000)
+        companion.command(mav.MAV_CMD_SET_MESSAGE_INTERVAL, mav.MAVLINK_MSG_ID_ATTITUDE, 40000, as_int=True)
+        companion.wait('ATTITUDE')
+        companion.command(mav.MAV_CMD_REQUEST_MESSAGE, mav.MAVLINK_MSG_ID_AUTOPILOT_VERSION)
+        companion.wait('AUTOPILOT_VERSION')
+        companion.send(m.statustext_encode(mav.MAV_SEVERITY_INFO, b"loop seen"))
+        self.wait_statustext("loop seen", check_context=True)
+        self.context_collect('NAMED_VALUE_FLOAT')
+        companion.send(m.named_value_float_encode(1, b"miss", 0.25))
+        self.assert_receive_message('NAMED_VALUE_FLOAT', check_context=True, condition='NAMED_VALUE_FLOAT.name=="miss"')
+        if any("refused" in t.text for t in self.context_collection('STATUSTEXT')):
+            raise NotAchievedException("A permitted message was refused")
+
+        self.start_subtest("Refused commands")
+        commands = [
+            (mav.MAV_CMD_COMPONENT_ARM_DISARM, 1, 21196),
+            (mav.MAV_CMD_COMPONENT_ARM_DISARM, 0, 21196),
+            (mav.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, 1, 0),
+            (mav.MAV_CMD_PREFLIGHT_STORAGE, 2, 0),
+            (mav.MAV_CMD_PREFLIGHT_CALIBRATION, 1, 0),
+            (mav.MAV_CMD_USER_1, 0, 0x52AD),            # release of a pack
+            (mav.MAV_CMD_DO_WINCH, 1, 6),
+            (mav.MAV_CMD_DO_SET_MISSION_CURRENT, 2, 0),
+            (mav.MAV_CMD_MISSION_START, 0, 0),
+            (mav.MAV_CMD_DO_FENCE_ENABLE, 0, 0),
+            (mav.MAV_CMD_DO_SET_HOME, 1, 0),
+            (mav.MAV_CMD_DO_SET_SERVO, 5, 1900),
+            (mav.MAV_CMD_DO_SET_RELAY, 0, 1),
+            (mav.MAV_CMD_DO_AUX_FUNCTION, 81, 2),
+            (mav.MAV_CMD_DO_MOTOR_TEST, 1, 0),
+            (mav.MAV_CMD_DO_PARACHUTE, 2, 0),
+            (mav.MAV_CMD_DO_FLIGHTTERMINATION, 1, 0),
+            (mav.MAV_CMD_DO_REPOSITION, -1, 1),
+            (mav.MAV_CMD_DO_CHANGE_SPEED, 0, 30),
+            (mav.MAV_CMD_GUIDED_CHANGE_SPEED, 0, 30),
+            (mav.MAV_CMD_NAV_TAKEOFF, 0, 0),
+            (mav.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0),
+            (mav.MAV_CMD_DO_LAND_START, 0, 0),
+            (mav.MAV_CMD_CAN_FORWARD, 1, 0),
+            (mav.MAV_CMD_DO_SET_MODE, 1, 10),           # AUTO, and the mode is MANUAL
+            (mav.MAV_CMD_DO_SET_MODE, 1, 11),           # RTL
+            (mav.MAV_CMD_DO_SET_MODE, 1, 15),           # GUIDED
+            (mav.MAV_CMD_DO_SET_MODE, 128, 1),          # the safety switch
+        ]
+        for command, p1, p2 in commands:
+            for as_int in False, True:
+                for source in 1, gcs, 7:
+                    companion.command(command, p1, p2, as_int=as_int, source=source, want=DENIED)
+        for source in gcs, 7:
+            # another system can not use the short list
+            companion.command(mav.MAV_CMD_REQUEST_MESSAGE, mav.MAVLINK_MSG_ID_AUTOPILOT_VERSION, source=source, want=DENIED)
+        companion.command(mav.MAV_CMD_REQUEST_MESSAGE, mav.MAVLINK_MSG_ID_AUTOPILOT_VERSION, target=7, want=DENIED)
+
+        self.start_subtest("Refused messages")
+        key = [1] * 32
+        data = list(range(251))
+        messages = [
+            m.param_set_encode(1, 1, b"RTL_ALTITUDE", 77, mav.MAV_PARAM_TYPE_REAL32),
+            m.param_request_list_encode(1, 1),
+            m.param_request_read_encode(1, 1, b"RTL_ALTITUDE", -1),
+            m.request_data_stream_encode(1, 1, mav.MAV_DATA_STREAM_RAW_SENSORS, 7, 1),
+            m.mission_count_encode(1, 1, 2, mav.MAV_MISSION_TYPE_MISSION),
+            m.mission_count_encode(1, 1, 2, mav.MAV_MISSION_TYPE_FENCE),
+            m.mission_clear_all_encode(1, 1, mav.MAV_MISSION_TYPE_MISSION),
+            m.mission_clear_all_encode(1, 1, mav.MAV_MISSION_TYPE_FENCE),
+            m.mission_set_current_encode(1, 1, 2),
+            m.mission_item_int_encode(1, 1, 1, 6, mav.MAV_CMD_NAV_WAYPOINT, 2, 1, 0, 0, 0, 0,
+                                      int(here.lat * 1e7), int(here.lng * 1e7), 20),
+            m.set_mode_encode(1, 1, 11),
+            m.rc_channels_override_encode(1, 1, *[1900] * 8),
+            m.manual_control_encode(1, 900, 900, 900, 900, 0),
+            m.serial_control_encode(10, 3, 0, 57600, 4, list(b"help") + [0] * 66),
+            m.file_transfer_protocol_encode(0, 1, 1, data),
+            m.setup_signing_encode(1, 1, key, 1),
+            m.log_erase_encode(1, 1),
+            m.set_gps_global_origin_encode(1, 0, 0, 0),
+            m.set_position_target_global_int_encode(0, 1, 1, 6, 0x1F8, int(here.lat * 1e7), int(here.lng * 1e7), 20, *[0] * 8),
+            m.device_op_write_encode(1, 1, 1, 0, 0, 0x1E, b"", 0, 1, [0] * 128),
+            m.radio_status_encode(1, 1, 100, 1, 1, 0, 0),
+            m.set_attitude_target_encode(0, 1, 1, 0b11000101, [1, 0, 0, 0], 0, 0, 0, 0),    # pitch
+            m.set_attitude_target_encode(0, 1, 1, 0b10000110, [1, 0, 0, 0], 0, 0, 0, 1),    # throttle
+        ]
+        own = [
+            m.heartbeat_encode(mav.MAV_TYPE_GCS, mav.MAV_AUTOPILOT_INVALID, 0, 0, 0),
+            m.timesync_encode(0, 1),
+            m.statustext_encode(mav.MAV_SEVERITY_INFO, b"wrong system"),
+            m.set_attitude_target_encode(0, 1, 1, 0b11000110, [1, 0, 0, 0], 0, 0, 0, 0),
+        ]
+        companion.received.clear()
+        for source in 1, gcs, 7:
+            for message in messages + (own if source != 1 else []):
+                self.delay_sim_time(31, "the next message to the operator")
+                self.context_clear_collection('STATUSTEXT')
+                m.srcSystem = source
+                companion.send(message)
+                self.wait_statustext("MAV3: refused message %u from %u/191" % (message.get_msgId(), source),
+                                     check_context=True, timeout=10)
+        m.srcSystem = 1
+        answers = {r.get_type() for r in companion.received}
+        bad = answers & {'MISSION_ACK', 'MISSION_REQUEST', 'FILE_TRANSFER_PROTOCOL', 'SERIAL_CONTROL', 'LOG_ENTRY'}
+        if bad:
+            raise NotAchievedException("Answers to refused messages: %s" % str(bad))
+
+        self.start_subtest("Nothing changed")
+        after = state()
+        if before != after:
+            raise NotAchievedException("Changed from %s to %s" % (str(before), str(after)))
+
+        self.start_subtest("Many refused packets give one message")
+        self.delay_sim_time(31, "the next message to the operator")
+        self.context_clear_collection('STATUSTEXT')
+        for i in range(300):
+            companion.send(messages[0])
+            if i % 30 == 0:
+                self.delay_sim_time(0.5, "the packets")
+        self.delay_sim_time(2, "the last packet")
+        refused = [t.text for t in self.context_collection('STATUSTEXT') if "refused" in t.text]
+        if len(refused) != 1:
+            raise NotAchievedException("Want one message, got %s" % str(refused))
+
+        self.clear_fence()
+        self.clear_mission(mav.MAV_MISSION_TYPE_MISSION)
+        self.set_parameter("MAV3_OPTIONS", 0)
+        companion.close()
+
+    def GuidedGoAround(self):
+        '''low approach of a companion computer in GUIDED, and its go-around'''
+        mav = mavutil.mavlink
+        DENIED = mav.MAV_RESULT_DENIED
+        AUTO, RTL, GUIDED = 10, 11, 15
+        TAG = 100
+        self.set_parameters({
+            "MAV3_OPTIONS": 32,
+            "GUIDED_GA_TAG": TAG,
+            "GUIDED_TIMEOUT": 1,
+            "SCHED_LOOP_RATE": 100,
+            "RNGFND1_TYPE": 100,
+            "RNGFND1_ORIENT": 25,
+            "RNGFND1_MIN": 0.2,
+            "RNGFND1_MAX": 80,
+            "SIM_TERRAIN": 0,
+            "TERRAIN_ENABLE": 0,
+            "RTL_AUTOLAND": 1,
+        })
+        self.reboot_sitl()
+        self.upload_simple_relhome_mission([
+            (mav.MAV_CMD_NAV_TAKEOFF, 0, 0, 45),                                # 1
+            (mav.MAV_CMD_NAV_WAYPOINT, 500, 0, 45),                             # 2
+            (mav.MAV_CMD_NAV_LOITER_UNLIM, 700, 0, 45),                         # 3
+            self.create_MISSION_ITEM_INT(mav.MAV_CMD_JUMP_TAG, p1=TAG),         # 4
+            (mav.MAV_CMD_NAV_LOITER_UNLIM, 300, 400, 60),                       # 5
+            self.create_MISSION_ITEM_INT(mav.MAV_CMD_DO_LAND_START),            # 6
+            (mav.MAV_CMD_NAV_WAYPOINT, -500, 0, 40),                            # 7
+            (mav.MAV_CMD_NAV_LAND, 0, 0, 0),                                    # 8
+        ])
+        self.context_collect('STATUSTEXT')
+        companion = Companion(self)
+
+        def mode(number, want=DENIED):
+            companion.command(mav.MAV_CMD_DO_SET_MODE, mav.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, number, want=want)
+
+        def approach(height, max_height, ground=0):
+            '''the companion computer takes the aircraft and goes down'''
+            self.wait_altitude(40 + ground, 70 + ground, relative=True, timeout=120)
+            self.context_clear_collection('STATUSTEXT')
+            companion.roll = 0
+            mode(GUIDED, want=0)
+            self.wait_mode('GUIDED')
+            companion.ask_height(height)
+            self.wait_altitude(-5, max_height, relative=True, timeout=60)
+
+        def go_around(reason, mode_name='AUTO'):
+            self.wait_statustext("Go-around: %s" % reason, check_context=True, timeout=30)
+            self.wait_mode(mode_name)
+
+        self.start_subtest("Changes of the mode")
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        # the requests must come in time on the clock of the simulation
+        speedup = self.speedup
+        self.context_set_speedup(5)
+        self.wait_altitude(10, 40, relative=True, timeout=60)
+        mode(GUIDED)            # takeoff
+        self.wait_current_waypoint(2, timeout=120)
+        mode(RTL)
+        mode(0)
+        mode(GUIDED, want=0)
+        self.wait_mode('GUIDED')
+        mode(AUTO, want=0)
+        self.wait_mode('AUTO')
+        self.change_mode('LOITER')
+        mode(AUTO)
+        mode(GUIDED)
+        self.change_mode('AUTO')
+
+        self.start_subtest("Roll and height in GUIDED")
+        mode(GUIDED, want=0)
+        self.wait_mode('GUIDED')
+        companion.roll = 20
+        self.wait_roll(20, 3, timeout=30)
+        companion.roll = -20
+        self.wait_roll(-20, 3, timeout=30)
+        companion.ask_height(60)
+        self.wait_altitude(55, 65, relative=True, timeout=60)
+        self.context_clear_collection('STATUSTEXT')
+        companion.roll = None
+        self.delay_sim_time(5, "a go-around that must not come at this height")
+        self.assert_mode_is('GUIDED')
+        self.change_mode('AUTO')
+
+        self.start_subtest("The companion computer stops")
+        approach(12, 14)
+        self.delay_sim_time(3, "a go-around that must not come")
+        self.assert_mode_is('GUIDED')
+        companion.roll = None
+        tstart = self.get_sim_time()
+        go_around("no roll request")
+        took = self.get_sim_time_cached() - tstart
+        if took > 2:
+            raise NotAchievedException("The go-around came after %f s" % took)
+        mode(GUIDED)            # it is still low
+        self.wait_current_waypoint(5, timeout=10)
+        self.wait_altitude(55, 65, relative=True, timeout=60)
+
+        self.start_subtest("Too low")
+        approach(4, 14)
+        go_around("too low")
+        lowest = self.get_altitude(relative=True)
+        if lowest < 5:
+            raise NotAchievedException("The go-around came at %f m" % lowest)
+
+        self.start_subtest("The rangefinder has no value")
+        approach(12, 14)
+        self.set_parameter("RNGFND1_MAX", 5)
+        go_around("no rangefinder")
+        self.set_parameter("RNGFND1_MAX", 80)
+
+        self.start_subtest("The ground is 40 m higher than home")
+        home = self.home_position_as_location()
+        home_alt = home.get_alt_m(AltFrame.ABSOLUTE)
+
+        def set_home(alt):
+            self.run_cmd_int(mav.MAV_CMD_DO_SET_HOME, p5=int(home.lat * 1e7), p6=int(home.lng * 1e7), p7=alt,
+                             frame=mav.MAV_FRAME_GLOBAL)
+        self.wait_altitude(40, 70, relative=True, timeout=120)
+        set_home(home_alt - 40)
+        approach(52, 54, ground=40)
+        companion.roll = None
+        go_around("no roll request")
+        set_home(home_alt)
+        self.set_current_waypoint(3)
+
+        self.start_subtest("No tag in the mission")
+        self.set_parameter("GUIDED_GA_TAG", TAG + 1)
+        approach(12, 14)
+        companion.roll = None
+        go_around("no jump tag 101, RTL", 'RTL')
+        self.wait_altitude(40, 200, relative=True, timeout=120)
+        self.set_parameter("GUIDED_GA_TAG", TAG)
+
+        self.start_subtest("A landing")
+        self.run_cmd(mav.MAV_CMD_DO_LAND_START)
+        self.wait_mode('AUTO')
+        self.wait_current_waypoint(7, timeout=10)
+        mode(GUIDED)
+
+        self.start_subtest("A failsafe that lands in AUTO")
+        self.set_current_waypoint(3)
+        self.wait_altitude(40, 70, relative=True, timeout=120)
+        mode(GUIDED, want=0)
+        mode(AUTO, want=0)
+        self.set_parameters({
+            "BATT_LOW_VOLT": 11,
+            "BATT_LOW_TIMER": 1,
+            "BATT_FS_LOW_ACT": 2,
+            "SIM_BATT_VOLTAGE": 10,
+        })
+        self.wait_statustext("Battery 1 is low", check_context=True, timeout=30)
+        self.wait_current_waypoint(7, timeout=10)
+        self.assert_mode_is('AUTO')
+        mode(GUIDED)
+        self.context_set_speedup(speedup)
+        self.wait_disarmed(timeout=300)
+        self.clear_mission(mav.MAV_MISSION_TYPE_MISSION)
+        companion.close()
+        self.reboot_sitl()
+
+    def GCSLinkLost(self):
+        '''messages when one of two links loses its ground station'''
+        self.set_parameters({
+            "MAV_GCS_SYSID": self.mav.source_system,
+            "FS_GCS_ENABL": 1,
+            "FS_LONG_TIMEOUT": 10,
+            "FS_LONG_ACTN": 1,
+        })
+        self.reboot_sitl()
+        self.takeoff(alt=60, mode='TAKEOFF')
+        self.change_mode('LOITER')
+        # heartbeats must come in time on the clock of the simulation
+        speedup = self.speedup
+        self.context_set_speedup(5)
+        self.context_collect('STATUSTEXT')
+        second = Companion(self, source_system=self.mav.source_system, source_component=190)
+        second.beats = True
+
+        def beat(mav, m):
+            if second.beats and second.link is not None and m.get_type() == 'SYSTEM_TIME':
+                second.send(second.link.mav.heartbeat_encode(
+                    mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0))
+        self.install_message_hook_context(beat)
+
+        def second_text(text):
+            second.wait('STATUSTEXT', lambda t: text in t.text, timeout=20)
+
+        self.start_subtest("One link is silent, and comes back")
+        self.delay_sim_time(10, "messages that must not come")
+        second.beats = False
+        self.wait_statustext("MAV3: ground station lost", check_context=True, timeout=10)
+        second.beats = True
+        self.wait_statustext("MAV3: ground station is back", check_context=True, timeout=10)
+
+        self.start_subtest("The other link is silent")
+        second.received.clear()
+        self.set_heartbeat_rate(0)
+        second_text("MAV1: ground station lost")
+        self.delay_sim_time(20, "a failsafe that must not come")
+        self.assert_mode_is('LOITER')
+        self.set_heartbeat_rate(1)
+        second_text("MAV1: ground station is back")
+        texts = [t.text for t in self.context_collection('STATUSTEXT') if "ground station" in t.text]
+        if len(texts) != 4:
+            raise NotAchievedException("Want 4 messages, got %s" % str(texts))
+
+        self.start_subtest("All links are silent: the failsafe is as before")
+        second.beats = False
+        self.set_heartbeat_rate(0)
+        self.wait_mode('RTL', timeout=30)
+        self.set_heartbeat_rate(1)
+        self.context_set_speedup(speedup)
+        second.close()
+        self.fly_home_land_and_disarm()
+
     def tests1c(self):
         '''return list of all tests'''
         ret = ([
@@ -17878,6 +18421,10 @@ return update, 200
             self.PPPPeriph,
             self.VESCBus,
             self.VESCWinch,
+            self.BackupBattery,
+            self.CompanionPort,
+            self.GuidedGoAround,
+            self.GCSLinkLost,
             self.steplessAHRSSwitch,
             self.DO_REPOSITION_mode_change_refused,
             self.JSONAirData,
