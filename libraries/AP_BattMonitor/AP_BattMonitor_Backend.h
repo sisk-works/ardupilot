@@ -85,6 +85,12 @@ public:
     // return mavlink fault bitmask (see MAV_BATTERY_FAULT enum)
     virtual uint32_t get_mavlink_fault_bitmask() const { return 0; }
 
+    // return what the battery is for (see MAV_BATTERY_FUNCTION enum), 0 = unknown
+    virtual uint8_t get_mavlink_function() const { return 0; }
+
+    // false when the monitor waits for a battery that can come later. That is not a fault
+    virtual bool has_battery() const { return true; }
+
     // logging functions 
     void Log_Write_BAT(const uint8_t instance, const uint64_t time_us) const;
     void Log_Write_BCL(const uint8_t instance, const uint64_t time_us) const;

@@ -72,6 +72,7 @@ class AP_BattMonitor
     friend class AP_BattMonitor_Synthetic_Current;
     friend class AP_BattMonitor_Scripting;
     friend class AP_BattMonitor_VESC;
+    friend class AP_BattMonitor_VESC_Pack;
 
 public:
 
@@ -272,6 +273,9 @@ public:
     // Returns mavlink fault state
     uint32_t get_mavlink_fault_bitmask(const uint8_t instance) const;
 
+    // Returns mavlink battery function. For a VESC pack it is the CAN ID of the pack
+    uint8_t get_mavlink_function(const uint8_t instance) const;
+
     // return true if state of health (as a percentage) can be provided and fills in soh_pct argument
     bool get_state_of_health_pct(uint8_t instance, uint8_t &soh_pct) const;
 
@@ -306,6 +310,7 @@ private:
     /// returns the failsafe state of the battery
     Failsafe check_failsafe(const uint8_t instance);
     void check_failsafes(void); // checks all batteries failsafes
+    void start_failsafe_action(const char *type_str, int8_t action);
 
     battery_failsafe_handler_fn_t _battery_failsafe_handler_fn;
     const int8_t *_failsafe_priorities; // array of failsafe priorities, sorted highest to lowest priority, -1 indicates no more entries

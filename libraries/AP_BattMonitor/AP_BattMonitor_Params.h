@@ -45,6 +45,7 @@ public:
         ANALOG_CURRENT_ONLY            = 31,
         TIBQ76952_I2C                  = 32,
         VESC                           = 33,
+        VESC_PACK                      = 34,
     };
 
     // low voltage sources (used for BATT_LOW_TYPE parameter)

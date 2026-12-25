@@ -740,6 +740,9 @@ AP_BattMonitor::init()
             case Type::VESC:
                 drivers[instance] = NEW_NOTHROW AP_BattMonitor_VESC(*this, state[instance], _params[instance]);
                 break;
+            case Type::VESC_PACK:
+                drivers[instance] = NEW_NOTHROW AP_BattMonitor_VESC_Pack(*this, state[instance], _params[instance]);
+                break;
 #endif // AP_BATTERY_VESC_ENABLED
 #if AP_BATTERY_INA3221_ENABLED
             case Type::INA3221:
@@ -971,31 +974,36 @@ void AP_BattMonitor::check_failsafes(void)
 
             GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Battery %d is %s %.2fV used %.0f mAh", i + 1, type_str,
                             (double)voltage(i), (double)state[i].consumed_mah);
-            _has_triggered_failsafe = true;
-#ifndef HAL_BUILD_AP_PERIPH
-            AP_Notify::flags.failsafe_battery = true;
-#endif
             state[i].failsafe = type;
-
-            // map the desired failsafe action to a priority level
-            int8_t priority = 0;
-            if (_failsafe_priorities != nullptr) {
-                while (_failsafe_priorities[priority] != -1) {
-                    if (_failsafe_priorities[priority] == action) {
-                        break;
-                    }
-                    priority++;
-                }
-
-            }
-
-            // trigger failsafe if the action was equal or higher priority
-            // It's valid to retrigger the same action if a different battery provoked the event
-            if (priority <= _highest_failsafe_priority) {
-                _battery_failsafe_handler_fn(type_str, action);
-                _highest_failsafe_priority = priority;
-            }
+            start_failsafe_action(type_str, action);
         }
+    }
+}
+
+// start an action, if no action with a higher priority is active
+void AP_BattMonitor::start_failsafe_action(const char *type_str, int8_t action)
+{
+    _has_triggered_failsafe = true;
+#ifndef HAL_BUILD_AP_PERIPH
+    AP_Notify::flags.failsafe_battery = true;
+#endif
+
+    // map the desired failsafe action to a priority level
+    int8_t priority = 0;
+    if (_failsafe_priorities != nullptr) {
+        while (_failsafe_priorities[priority] != -1) {
+            if (_failsafe_priorities[priority] == action) {
+                break;
+            }
+            priority++;
+        }
+    }
+
+    // trigger failsafe if the action was equal or higher priority
+    // It's valid to retrigger the same action if a different battery provoked the event
+    if (priority <= _highest_failsafe_priority) {
+        _battery_failsafe_handler_fn(type_str, action);
+        _highest_failsafe_priority = priority;
     }
 }
 
@@ -1203,6 +1211,9 @@ MAV_BATTERY_CHARGE_STATE AP_BattMonitor::get_mavlink_charge_state(const uint8_t 
     if (instance >= _num_instances) {
         return MAV_BATTERY_CHARGE_STATE_UNDEFINED;
     }
+    if (drivers[instance] != nullptr && !drivers[instance]->has_battery()) {
+        return MAV_BATTERY_CHARGE_STATE_UNDEFINED;
+    }
 
     switch (state[instance].failsafe) {
 
@@ -1231,6 +1242,15 @@ uint32_t AP_BattMonitor::get_mavlink_fault_bitmask(const uint8_t instance) const
         return 0;
     }
     return drivers[instance]->get_mavlink_fault_bitmask();
+}
+
+// Returns mavlink battery function
+uint8_t AP_BattMonitor::get_mavlink_function(const uint8_t instance) const
+{
+    if (instance >= _num_instances || drivers[instance] == nullptr) {
+        return 0;
+    }
+    return drivers[instance]->get_mavlink_function();
 }
 
 // return true if state of health (as a percentage) can be provided and fills in soh_pct argument
