@@ -32,7 +32,9 @@ PICOLIBC_CHIBIOS_BASE_SOURCES = (
     'libc/ctype/toupper.c',
     # libc/locale
     'libc/locale/localeconv.c',
-    # libc/machine/arm
+    # libc/machine/arm, the first two for the Rust code: __aeabi_memset and __aeabi_memclr
+    'libc/machine/arm/aeabi_memset.c',
+    'libc/machine/arm/bzero.c',
     'libc/machine/arm/memchr.S',
     'libc/machine/arm/memchr.c',
     'libc/machine/arm/memcmp.c',
