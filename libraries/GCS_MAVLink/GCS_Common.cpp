@@ -1186,6 +1186,9 @@ ap_message GCS_MAVLINK::mavlink_id_to_ap_message_id(const uint32_t mavlink_id) c
 #endif
 #if AP_BATTERY_ENABLED
         { MAVLINK_MSG_ID_BATTERY_STATUS,        MSG_BATTERY_STATUS},
+#if AP_VESCCAN_ENABLED
+        { MAVLINK_MSG_ID_SMART_BATTERY_INFO,    MSG_SMART_BATTERY_INFO},
+#endif
 #endif
 #if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
         { MAVLINK_MSG_ID_AOA_SSA,               MSG_AOA_SSA},
@@ -6993,6 +6996,15 @@ bool GCS_MAVLINK::try_send_message(const enum ap_message id)
         ret = send_battery_status();
         break;
 #endif // AP_BATTERY_ENABLED
+
+#if AP_VESCCAN_ENABLED
+    case MSG_SMART_BATTERY_INFO:
+        CHECK_PAYLOAD_SIZE(SMART_BATTERY_INFO);
+        if (AP::vesccan() != nullptr) {
+            AP::vesccan()->send_pack_info(*this, last_battery_info_slot);
+        }
+        break;
+#endif
 
 #if AP_AHRS_ENABLED
     case MSG_EKF_STATUS_REPORT:

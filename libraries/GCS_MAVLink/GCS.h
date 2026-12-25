@@ -1167,6 +1167,9 @@ private:
     uint32_t last_mavlink_stats_logged;
 
     uint8_t last_battery_status_idx;
+#if AP_VESCCAN_ENABLED
+    uint8_t last_battery_info_slot;
+#endif
 
     // if we've ever sent a DISTANCE_SENSOR message out of an
     // orientation we continue to send it out, even if it is not

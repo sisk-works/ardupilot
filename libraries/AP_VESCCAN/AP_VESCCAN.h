@@ -143,6 +143,9 @@ public:
     bool winch_command(float action, float length, float rate);
     void send_winch_status(const class GCS_MAVLINK &link) const;
 
+    // SMART_BATTERY_INFO with the ID and the serial number of the pack in the next slot
+    void send_pack_info(const class GCS_MAVLINK &link, uint8_t &slot) const;
+
 private:
     static AP_VESCCAN *_singleton;
 
@@ -185,6 +188,7 @@ private:
     uint8_t _winch_id;
     static const uint8_t MAX_SLOTS = 8;
     uint8_t _num_slots;
+    uint32_t _pack_info_ms;
     uint8_t _slot_instance[MAX_SLOTS];  // battery monitor of each slot
     bool _have_total;
     // the failsafe of the vehicle calls update() from the timer thread, so the

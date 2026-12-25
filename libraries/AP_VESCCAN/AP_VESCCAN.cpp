@@ -358,6 +358,11 @@ void AP_VESCCAN::update_10Hz()
     for (uint8_t i=0; i<16 && driver->next_event(event); i++) {
         show_event(event);
     }
+    const uint32_t now_ms = AP_HAL::millis();
+    if (_num_slots > 0 && now_ms - _pack_info_ms >= 2000) {
+        _pack_info_ms = now_ms;
+        gcs().send_message(MSG_SMART_BATTERY_INFO);
+    }
 #if HAL_LOGGING_ENABLED
     write_log();
 #endif
@@ -638,6 +643,41 @@ void AP_VESCCAN::send_winch_status(const GCS_MAVLINK &link) const
                                   w.current_in,
                                   w.temp_motor,
                                   flags);
+}
+
+void AP_VESCCAN::send_pack_info(const GCS_MAVLINK &link, uint8_t &slot) const
+{
+    if (_num_slots == 0) {
+        return;
+    }
+    slot = (slot + 1) % _num_slots;
+    char serial[MAVLINK_MSG_SMART_BATTERY_INFO_FIELD_SERIAL_NUMBER_LEN] {};
+    char name[MAVLINK_MSG_SMART_BATTERY_INFO_FIELD_DEVICE_NAME_LEN] {};
+    const char date[MAVLINK_MSG_SMART_BATTERY_INFO_FIELD_MANUFACTURE_DATE_LEN] {};
+    ap_vesc_pack p;
+    const bool here = pack(slot, p);
+    if (here) {
+        hal.util->snprintf(serial, sizeof(serial), "%u", unsigned(p.serial));
+        hal.util->snprintf(name, sizeof(name), "Pack %u", unsigned(p.id));
+    }
+    mavlink_msg_smart_battery_info_send(link.get_chan(),
+                                        _slot_instance[slot],
+                                        here ? MAV_BATTERY_FUNCTION_ALL : MAV_BATTERY_FUNCTION_UNKNOWN,
+                                        MAV_BATTERY_TYPE_UNKNOWN,
+                                        -1,             // capacity
+                                        -1,
+                                        UINT16_MAX,     // cycles
+                                        serial,
+                                        name,
+                                        0,              // weight
+                                        UINT16_MAX,     // limits of the cell voltage
+                                        UINT16_MAX,
+                                        UINT16_MAX,
+                                        0,
+                                        here ? p.cells : 0,
+                                        0,              // limits of the current
+                                        0,
+                                        date);
 }
 
 AP_VESCCAN_Driver::AP_VESCCAN_Driver(const AP_VESCCAN &front) :

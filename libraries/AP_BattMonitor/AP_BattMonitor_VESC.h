@@ -50,8 +50,8 @@ public:
     bool has_cell_voltages() const override { return has_battery(); }
     bool has_temperature() const override { return has_battery(); }
     bool capacity_remaining_pct(uint8_t &percentage) const override;
-    // the message has no field for an ID, and no battery function is above 100
-    uint8_t get_mavlink_function() const override { return _pack_id; }
+    // SMART_BATTERY_INFO has the ID of the pack
+    uint8_t get_mavlink_function() const override { return has_battery() ? MAV_BATTERY_FUNCTION_ALL : MAV_BATTERY_FUNCTION_UNKNOWN; }
 
     // packs come and go. The sum has the failsafes
     AP_BattMonitor::Failsafe update_failsafes() override { return AP_BattMonitor::Failsafe::None; }
