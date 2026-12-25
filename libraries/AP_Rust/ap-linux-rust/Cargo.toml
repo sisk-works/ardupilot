@@ -3,6 +3,7 @@ name = "ap-linux-rust"
 description = "All Rust code of the Linux HAL as one static library. Header: ap_linux_rust.h"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [lib]
@@ -15,8 +16,7 @@ doctest = false
 [dependencies]
 flight-core = { path = "../flight-core" }
 io-link = { path = "../io-link" }
-vesc-can = { path = "../vesc-can" }
-vesc-can-c = { path = "../vesc-can-c", features = ["no-panic-handler"] }
+vesc-core-c = { path = "../vesc-core-c" }
 
 [lints]
 workspace = true

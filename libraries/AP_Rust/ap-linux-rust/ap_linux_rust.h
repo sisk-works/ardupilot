@@ -11,7 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../vesc-can-c/vesc_can.h"
+#include "../vesc-core-c/ap_vesc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -124,34 +124,6 @@ bool ap_clock_init(ap_clock *c);
 bool ap_clock_sample(ap_clock *c, uint32_t stamp_us, uint64_t now_us, uint64_t *out);
 
 /*
-  motor commands. The main loop sets them, the CAN thread sends them
- */
-typedef struct { uint64_t words[20]; } ap_motors;
-
-enum ap_motors_link {
-    AP_MOTORS_NO_IO_PROCESSOR,
-    AP_MOTORS_LINK_GOOD,
-    AP_MOTORS_BACKUP_ACTIVE,
-    AP_MOTORS_LINK_LOST,
-};
-
-enum ap_motors_who {
-    AP_MOTORS_WE_SEND,
-    AP_MOTORS_BACKUP_SENDS,
-    AP_MOTORS_WAIT,
-};
-
-bool ap_motors_init(ap_motors *m);
-// mode is enum vesc_mode, scale is the full current or the full electrical rpm
-void ap_motors_configure(const ap_motors *m, uint8_t mode, float scale, const uint8_t *ids, uint8_t count);
-// throttle from -1 to 1. Without this call for 100ms the current is zero
-void ap_motors_set(const ap_motors *m, const float *values, uint8_t count, bool armed, uint64_t now_us);
-// each extended frame from another node
-void ap_motors_on_frame(const ap_motors *m, uint32_t eid, uint64_t now_us);
-uint8_t ap_motors_sender(const ap_motors *m, uint8_t link, uint64_t now_us);
-bool ap_motors_frame(const ap_motors *m, uint8_t n, uint64_t now_us, vesc_frame *out);
-
-/*
   statistics of the loops
  */
 enum ap_rt_loop {
@@ -190,11 +162,11 @@ bool ap_beat_init(ap_beat *beat);
 bool ap_beat_tick(ap_beat *beat, uint64_t now_us, uint64_t now_ns, uint32_t pid, bool armed, uint8_t (*out)[AP_BEAT_LEN]);
 
 // check it one time at the start. false: this header and the library are from different versions
-bool ap_rust_abi_check(uint32_t link, uint32_t runner, uint32_t motors, uint32_t beat, uint32_t data, uint32_t status, uint32_t report);
+bool ap_rust_abi_check(uint32_t link, uint32_t runner, uint32_t beat, uint32_t data, uint32_t status, uint32_t report);
 static inline bool ap_rust_abi_ok(void)
 {
-    return vesc_abi_ok() &&
-        ap_rust_abi_check(sizeof(ap_link), sizeof(ap_link_runner), sizeof(ap_motors), sizeof(ap_beat),
+    return ap_vesc_abi_ok() &&
+        ap_rust_abi_check(sizeof(ap_link), sizeof(ap_link_runner), sizeof(ap_beat),
                           sizeof(ap_link_data), sizeof(ap_link_status), sizeof(ap_rt_report));
 }
 

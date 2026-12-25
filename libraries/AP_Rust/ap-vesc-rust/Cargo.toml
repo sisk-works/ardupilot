@@ -1,0 +1,19 @@
+[package]
+name = "ap-vesc-rust"
+description = "Static library of vesc-core-c for flight controllers without the Linux HAL. Header: ap_vesc.h"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "ap_vesc_rust"
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[dependencies]
+vesc-core-c = { path = "../vesc-core-c" }
+
+[lints]
+workspace = true

@@ -3,7 +3,7 @@
 copy crates from their home repositories into this workspace, or check that
 the copies are equal to the source
 
-  ./copy-crates.py io-link=<dir> vesc-can=<dir> vesc-can-c=<dir>
+  ./copy-crates.py io-link=<dir> vesc-can=<dir>
   ./copy-crates.py --check io-link=<dir> ...
   ./copy-crates.py --verify
 
@@ -25,7 +25,6 @@ LIST = HERE / 'copied-crates.txt'
 SKIP = {
     'io-link': {'target'},
     'vesc-can': {'target', 'src/pack.rs', 'tests/packs.rs'},
-    'vesc-can-c': {'target', 'tests-c'},
 }
 
 # lines that are different in the copy, None = the line is not in the copy
@@ -34,11 +33,6 @@ CHANGED_LINES = {
         # names of the skipped part
         'pub mod pack;': None,
         '//! - [`pack`]: the side of a battery pack: battery frames, load sharing, input limits, release': None,
-    },
-    'vesc-can-c/Cargo.toml': {
-        # cargo makes all crate types also for a dependency, and a static
-        # library without a panic handler is an error
-        'crate-type = ["staticlib", "rlib"]': 'crate-type = ["rlib"]',
     },
 }
 

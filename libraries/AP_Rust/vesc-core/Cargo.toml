@@ -1,0 +1,13 @@
+[package]
+name = "vesc-core"
+description = "Logic of an autopilot on a bus with VESC motor controllers and battery packs. no_std, no heap, no unsafe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+vesc-can = { path = "../vesc-can" }
+
+[lints]
+workspace = true

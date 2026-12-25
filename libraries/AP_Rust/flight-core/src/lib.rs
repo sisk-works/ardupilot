@@ -1,10 +1,9 @@
-//! Logic between a Linux autopilot, its IO processor and its motor controllers.
+//! Logic between a Linux autopilot and its IO processor. The motor controllers are in the crate `vesc-core`.
 //!
 //! - [`snapshot`]: a group of words from one thread to others without a lock
 //! - [`link`]: frames to and from the IO processor, stale data, sign of life of the main loop
 //! - [`sync`]: writes the backup parameters and checks them
 //! - [`safety`]: safety state of the outputs
-//! - [`motors`]: timing of motor commands, and who may send them
 //! - [`clock`]: time of samples that the IO processor took
 //! - [`stats`]: how late a loop runs
 //! - [`beat`]: sign of life for a watchdog program
@@ -19,7 +18,6 @@
 pub mod beat;
 pub mod clock;
 pub mod link;
-pub mod motors;
 pub mod safety;
 pub mod snapshot;
 pub mod stats;

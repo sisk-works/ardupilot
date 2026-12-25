@@ -1,13 +1,13 @@
 [package]
 name = "flight-core"
-description = "Logic between a Linux autopilot, its IO processor and its motor controllers. no_std, no heap, no unsafe."
+description = "Logic between a Linux autopilot and its IO processor. no_std, no heap, no unsafe."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
 io-link = { path = "../io-link" }
-vesc-can = { path = "../vesc-can" }
 
 [lints]
 workspace = true

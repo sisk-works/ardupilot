@@ -1,11 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["io-link", "vesc-can", "vesc-can-c", "flight-core", "ap-linux-rust", "fake-hw"]
-default-members = ["io-link", "vesc-can", "flight-core"]
+members = ["io-link", "vesc-can", "vesc-core", "vesc-core-c", "ap-vesc-rust", "flight-core", "ap-linux-rust", "fake-hw"]
+# the static libraries have no tests, and a panic handler of their own
+default-members = ["io-link", "vesc-can", "vesc-core", "vesc-core-c", "flight-core"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+# the same as RUST_VERSION in Tools/ardupilotwaf/rust.py
+rust-version = "1.82"
 license = "GPL-3.0-or-later"
 
 # Rules against lock-ups and unknown memory use

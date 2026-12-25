@@ -17,6 +17,3 @@ d0190fe47c810f3e79e3d630000a91ab09e8c9d9133dda5c5ffa0820d5e825e4  vesc-can/src/c
 15976e435d292c3dbc41c8c4768a6db2839587bd3cbb2b63cd7720fede8b5b14  vesc-can/src/lib.rs
 8ee225c4548a7aa96ae7e1ee0ed785820ee212e204b567194d92d615ad117286  vesc-can/src/monitor.rs
 629d0ec6f8e175ded2bcdbd2b10ead0099aca90087aaf4e18856809df866457e  vesc-can/src/motor.rs
-55cf10aeebf640b5739567948baedd1e32d29310ff335d2fbf324b2c81ecedd7  vesc-can-c/Cargo.toml
-e8d63025b1c6b178a9fb10dbd8839347d9de2f8e3628273c26f7a7192ff6c217  vesc-can-c/src/lib.rs
-23b121db3fd035236fa79148c19fae405c995ad28c3ebd1af899b051d0b3c308  vesc-can-c/vesc_can.h

@@ -1,0 +1,18 @@
+[package]
+name = "vesc-core-c"
+description = "C interface of vesc-core. Header: ap_vesc.h"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+vesc-can = { path = "../vesc-can" }
+vesc-core = { path = "../vesc-core" }
+
+[lib]
+test = false
+doctest = false
+
+[lints]
+workspace = true

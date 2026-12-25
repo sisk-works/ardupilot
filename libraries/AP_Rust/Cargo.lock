@@ -8,8 +8,14 @@ version = "0.1.0"
 dependencies = [
  "flight-core",
  "io-link",
- "vesc-can",
- "vesc-can-c",
+ "vesc-core-c",
+]
+
+[[package]]
+name = "ap-vesc-rust"
+version = "0.1.0"
+dependencies = [
+ "vesc-core-c",
 ]
 
 [[package]]
@@ -21,7 +27,6 @@ name = "flight-core"
 version = "0.1.0"
 dependencies = [
  "io-link",
- "vesc-can",
 ]
 
 [[package]]
@@ -33,8 +38,16 @@ name = "vesc-can"
 version = "0.1.0"
 
 [[package]]
-name = "vesc-can-c"
+name = "vesc-core"
 version = "0.1.0"
 dependencies = [
  "vesc-can",
+]
+
+[[package]]
+name = "vesc-core-c"
+version = "0.1.0"
+dependencies = [
+ "vesc-can",
+ "vesc-core",
 ]
