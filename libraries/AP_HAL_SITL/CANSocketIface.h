@@ -137,7 +137,10 @@ private:
     HAL_Semaphore sem;
 
     bool add_to_rx_queue(const CanRxItem &rx_item) override {
-        _rx_queue.push(rx_item);
+        if (!_rx_queue.push(rx_item)) {
+            stats.rx_overflow++;
+            return false;
+        }
         return true;
     }
 

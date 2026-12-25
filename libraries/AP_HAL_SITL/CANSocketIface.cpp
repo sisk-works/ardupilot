@@ -266,7 +266,10 @@ bool CANIface::select(bool &read_select, bool &write_select,
         _pollfd.events |= POLLIN;
     }
     const uint64_t now_us = AP_HAL::micros64();
-    if (sem_handle != nullptr && blocking_deadline > now_us) {
+    // the semaphore counts to one, so several frames can give one signal. A
+    // wait with frames in the queue would leave them there: each wait then
+    // takes one frame in and one out, and the queue stays full and drops frames
+    if (need_block && sem_handle != nullptr && blocking_deadline > now_us) {
         IGNORE_RETURN(sem_handle->wait(blocking_deadline - now_us));
     }
 
@@ -291,15 +294,19 @@ void CANIface::get_stats(ExpandingString &str)
 {
     str.printf("tx_requests:    %u\n"
                "tx_rejected:    %u\n"
+               "tx_overflow:    %u\n"
                "tx_success:     %u\n"
                "tx_timedout:    %u\n"
                "rx_received:    %u\n"
+               "rx_overflow:    %u\n"
                "rx_errors:      %u\n",
                stats.tx_requests,
                stats.tx_rejected,
+               stats.tx_overflow,
                stats.tx_success,
                stats.tx_timedout,
                stats.rx_received,
+               stats.rx_overflow,
                stats.rx_errors);
 }
 
