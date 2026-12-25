@@ -269,6 +269,17 @@ bool AP_Mission::start_command_release_pack(const AP_Mission::Mission_Command& c
     AP_VESCCAN *vesccan = AP::vesccan();
     return vesccan != nullptr && vesccan->release_pack(cmd.p1);
 }
+
+bool AP_Mission::start_command_do_winch(const AP_Mission::Mission_Command& cmd)
+{
+    AP_VESCCAN *vesccan = AP::vesccan();
+    if (vesccan == nullptr || vesccan->winch_id() == 0) {
+        // the vehicle can have another winch
+        return _cmd_start_fn(cmd);
+    }
+    const auto &w = cmd.content.winch;
+    return vesccan->winch_command(w.action, w.release_length, w.release_rate);
+}
 #endif  // AP_VESCCAN_ENABLED
 
 bool AP_Mission::start_command_fence(const AP_Mission::Mission_Command& cmd)

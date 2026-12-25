@@ -439,6 +439,7 @@ bool AP_Mission::verify_command(const Mission_Command& cmd)
     case MAV_CMD_VIDEO_STOP_CAPTURE:
 #if AP_VESCCAN_ENABLED
     case MAV_CMD_USER_1:
+    case MAV_CMD_DO_WINCH:
 #endif
         return true;
     default:
@@ -524,6 +525,8 @@ bool AP_Mission::start_command(const Mission_Command& cmd)
 #if AP_VESCCAN_ENABLED
     case MAV_CMD_USER_1:
         return start_command_release_pack(cmd);
+    case MAV_CMD_DO_WINCH:
+        return start_command_do_winch(cmd);
 #endif
     case MAV_CMD_DO_SPRAYER:
         return start_command_do_sprayer(cmd);
