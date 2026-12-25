@@ -566,6 +566,14 @@ public:
 
     AP_Float guided_timeout;
 
+#if AP_RANGEFINDER_ENABLED
+    // go-around from a low approach in GUIDED
+    AP_Int16 guided_ga_tag;
+    AP_Float guided_ga_below;
+    AP_Float guided_ga_min;
+    AP_Float guided_ga_time;
+#endif
+
 #if AP_EXTERNAL_BINDING_ENABLED && AP_FOLLOW_ENABLED
     AP_Follow follow;
 #endif

@@ -388,6 +388,11 @@ public:
 
     void update_target_altitude() override;
 
+#if AP_RANGEFINDER_ENABLED
+    // true when the aircraft is so low that the go-around checks are active
+    bool go_around_active() const;
+#endif
+
 #if AP_PLANE_SYSTEMID_ENABLED
     // does this mode support fixed wing systemid?
     bool supports_fw_systemid() const override { return true; }
@@ -403,6 +408,17 @@ protected:
 
 private:
     float active_radius_m;
+
+#if AP_RANGEFINDER_ENABLED
+    // height above the ground, false when the rangefinder has no value
+    bool lidar_height(float &height) const;
+    // reason for a go-around, or nullptr
+    const char *check_low_approach();
+    void go_around(const char *reason);
+    uint32_t entered_ms;
+    // the last value of the rangefinder was below GUIDED_GA_BELOW
+    bool lidar_low;
+#endif
 };
 
 class ModeCircle: public Mode

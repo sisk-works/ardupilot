@@ -1321,6 +1321,37 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     // @Increment: 1
     // @User: Standard
     AP_GROUPINFO("RNGFND_LND_DIST", 41, ParametersG2, rangefinder_land_engage_dist_m, 0),
+
+    // @Param: GUIDED_GA_TAG
+    // @DisplayName: Guided go-around jump tag
+    // @Description: Number of the JUMP_TAG in the mission where a go-around starts. In GUIDED and lower than GUIDED_GA_BELOW, the aircraft leaves GUIDED and flies the mission from this tag when the roll requests of the companion computer stop, when the downward rangefinder has no value, or when it is lower than GUIDED_GA_MIN. Without this tag in the mission the go-around is an RTL. 0 is no go-around.
+    // @Range: 0 32767
+    // @User: Standard
+    AP_GROUPINFO("GUIDED_GA_TAG", 42, ParametersG2, guided_ga_tag, 0),
+
+    // @Param: GUIDED_GA_BELOW
+    // @DisplayName: Guided go-around active height
+    // @Description: The checks of GUIDED_GA_TAG are active lower than this height, above home or from the rangefinder.
+    // @Units: m
+    // @Range: 10 100
+    // @User: Standard
+    AP_GROUPINFO("GUIDED_GA_BELOW", 43, ParametersG2, guided_ga_below, 30),
+
+    // @Param: GUIDED_GA_MIN
+    // @DisplayName: Guided go-around lowest height
+    // @Description: Lowest height above the ground from the downward rangefinder in GUIDED, see GUIDED_GA_TAG.
+    // @Units: m
+    // @Range: 0 50
+    // @User: Standard
+    AP_GROUPINFO("GUIDED_GA_MIN", 44, ParametersG2, guided_ga_min, 8),
+
+    // @Param: GUIDED_GA_TIME
+    // @DisplayName: Guided go-around time without a request
+    // @Description: Longest time without a roll request in GUIDED, see GUIDED_GA_TAG. It must be less than GUIDED_TIMEOUT.
+    // @Units: s
+    // @Range: 0.2 5
+    // @User: Standard
+    AP_GROUPINFO("GUIDED_GA_TIME", 45, ParametersG2, guided_ga_time, 0.7),
 #endif
 
     AP_GROUPEND

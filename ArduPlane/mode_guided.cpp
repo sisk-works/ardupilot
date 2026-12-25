@@ -23,12 +23,96 @@ bool ModeGuided::_enter()
     // set guided radius to WP_LOITER_RAD on mode change.
     active_radius_m = 0;
 
+#if AP_RANGEFINDER_ENABLED
+    entered_ms = millis();
+    lidar_low = false;
+#endif
+
     plane.set_guided_WP(loc);
     return true;
 }
 
+#if AP_RANGEFINDER_ENABLED
+bool ModeGuided::lidar_height(float &height) const
+{
+    const Rotation down = plane.rangefinder_orientation();
+    // too far for the rangefinder is also no value: it can be no echo
+    const auto status = plane.rangefinder.status_orient(down);
+    if (status != RangeFinder::Status::Good && status != RangeFinder::Status::OutOfRangeLow) {
+        return false;
+    }
+    height = plane.rangefinder.distance_orient(down) * ahrs.get_rotation_body_to_ned().c.z;
+    return true;
+}
+
+bool ModeGuided::go_around_active() const
+{
+    const float below = plane.g2.guided_ga_below;
+    float height;
+    return plane.g2.guided_ga_tag > 0 &&
+           (plane.relative_altitude < below || (lidar_height(height) && height < below));
+}
+
+/*
+  a companion computer that stops must not leave the aircraft low above
+  the ground: GUIDED keeps the last height request for ever
+ */
+const char *ModeGuided::check_low_approach()
+{
+    const auto &g2 = plane.g2;
+    // AVOID_ADSB also uses this mode
+    if (g2.guided_ga_tag <= 0 || plane.control_mode != this || !plane.arming.is_armed() || !plane.is_flying()) {
+        return nullptr;
+    }
+    float height;
+    const bool lidar = lidar_height(height);
+    if (lidar) {
+        // the ground can be higher than home. Without a value the last one counts
+        lidar_low = height < g2.guided_ga_below;
+    }
+    if (!lidar_low && plane.relative_altitude >= g2.guided_ga_below) {
+        return nullptr;
+    }
+    const uint32_t now_ms = millis();
+    const uint32_t age_ms = MIN(now_ms - entered_ms, now_ms - plane.guided_state.last_forced_rpy_ms.x);
+    if (age_ms > g2.guided_ga_time * 1000) {
+        return "no roll request";
+    }
+    if (!lidar) {
+        return "no rangefinder";
+    }
+    if (height < g2.guided_ga_min) {
+        return "too low";
+    }
+    return nullptr;
+}
+
+void ModeGuided::go_around(const char *reason)
+{
+    gcs().send_text(MAV_SEVERITY_CRITICAL, "Go-around: %s", reason);
+    if (plane.mission.jump_to_tag(plane.g2.guided_ga_tag)) {
+        plane.mission.set_force_resume(true);
+        if (plane.set_mode(plane.mode_auto, ModeReason::GUIDED_GO_AROUND)) {
+            return;
+        }
+        // mode change failed, revert force resume flag
+        plane.mission.set_force_resume(false);
+    }
+    gcs().send_text(MAV_SEVERITY_CRITICAL, "Go-around: no jump tag %d, RTL", int(plane.g2.guided_ga_tag));
+    IGNORE_RETURN(plane.set_mode(plane.mode_rtl, ModeReason::GUIDED_GO_AROUND));
+}
+#endif  // AP_RANGEFINDER_ENABLED
+
 void ModeGuided::update()
 {
+#if AP_RANGEFINDER_ENABLED
+    const char *reason = check_low_approach();
+    if (reason != nullptr) {
+        go_around(reason);
+        return;
+    }
+#endif
+
 #if HAL_QUADPLANE_ENABLED
     if (plane.auto_state.vtol_loiter && plane.quadplane.available()) {
         plane.quadplane.guided_update();
