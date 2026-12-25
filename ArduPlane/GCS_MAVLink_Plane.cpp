@@ -1002,7 +1002,7 @@ void GCS_MAVLINK_Plane::handle_message(const mavlink_message_t &msg)
 } // end handle mavlink
 
 /*
-  a companion computer can steer in GUIDED: roll, height and course
+  a companion computer can steer in GUIDED: roll, height, course and speed
  */
 bool GCS_MAVLINK_Plane::companion_may_send(const mavlink_message_t &msg) const
 {
@@ -1016,6 +1016,7 @@ bool GCS_MAVLINK_Plane::companion_may_send(const mavlink_message_t &msg) const
 bool GCS_MAVLINK_Plane::companion_may_command(uint16_t command, float param1, float param2) const
 {
     switch (command) {
+    case MAV_CMD_GUIDED_CHANGE_SPEED:
     case MAV_CMD_GUIDED_CHANGE_ALTITUDE:
     case MAV_CMD_GUIDED_CHANGE_HEADING:
         // these do nothing in other modes
