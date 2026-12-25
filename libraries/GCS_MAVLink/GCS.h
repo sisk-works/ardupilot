@@ -550,6 +550,12 @@ protected:
     // overridable method to check for packet acceptance. Allows for
     // enforcement of GCS sysid
     bool accept_packet(const mavlink_status_t &status, const mavlink_message_t &msg) const;
+
+    // the short list of a port with Option::COMPANION. A vehicle adds
+    // what its companion computer needs
+    virtual bool companion_may_send(const mavlink_message_t &msg) const;
+    virtual bool companion_may_command(uint16_t command, float param1, float param2) const;
+
     MAV_RESULT set_ekf_origin(const Location& loc);
 
     virtual uint8_t base_mode() const = 0;
@@ -583,6 +589,7 @@ protected:
         NOSTREAMOVERRIDE          = (1U << 2),  // ignore REQUEST_DATA_STREAM messages (eg. from GCSs)
         FORWARD_BAD_CRC           = (1U << 3),  // forward mavlink packets that don't pass CRC
         UNICAST                   = (1U << 4),  // addressed forwarding only; no default telemetry streams
+        COMPANION                 = (1U << 5),  // permit only a short list of messages from this device
     };
     bool option_enabled(Option option) const {
         return options & static_cast<uint16_t>(option);

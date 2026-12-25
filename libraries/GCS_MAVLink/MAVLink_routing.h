@@ -51,6 +51,9 @@ public:
      */
     bool find_by_mavtype_and_compid(uint8_t mavtype, uint8_t compid, uint32_t &sysid, mavlink_channel_t &channel) const;
 
+    // extract target sysid and compid from a message
+    static void get_targets(const mavlink_message_t &msg, int64_t &sysid, int16_t &compid);
+
 private:
     // a simple linear routing table. We don't expect to have a lot of
     // routes, so a scalable structure isn't worthwhile yet.
@@ -67,9 +70,6 @@ private:
     
     // learn new routes
     void learn_route(GCS_MAVLINK &link, const mavlink_message_t &msg);
-
-    // extract target sysid and compid from a message
-    void get_targets(const mavlink_message_t &msg, int64_t &sysid, int16_t &compid);
 
     // special handling for heartbeat messages
     void handle_heartbeat(GCS_MAVLINK &link, const mavlink_message_t &msg);

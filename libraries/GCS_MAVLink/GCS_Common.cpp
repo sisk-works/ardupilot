@@ -1913,6 +1913,10 @@ void GCS_MAVLINK::raw_packetReceived(uint8_t framing_status,
                                      const mavlink_status_t &status,
                                      const mavlink_message_t &msg)
 {
+    if (option_enabled(Option::COMPANION) && !companion_check(framing_status, msg)) {
+        return;
+    }
+
     if (framing_status == MAVLINK_FRAMING_OK) {
         packetReceived(status, msg);
     }
@@ -1950,6 +1954,86 @@ void GCS_MAVLINK::raw_packetReceived(uint8_t framing_status,
         return;
     }
     handle_message(msg);
+}
+
+bool GCS_MAVLINK::companion_may_send(const mavlink_message_t &msg) const
+{
+    switch (msg.msgid) {
+    case MAVLINK_MSG_ID_HEARTBEAT:
+    case MAVLINK_MSG_ID_TIMESYNC:
+    case MAVLINK_MSG_ID_STATUSTEXT:
+    case MAVLINK_MSG_ID_NAMED_VALUE_FLOAT:
+        return true;
+    }
+    return false;
+}
+
+bool GCS_MAVLINK::companion_may_command(uint16_t command, float param1, float param2) const
+{
+    switch (command) {
+    // REQUEST_DATA_STREAM is not permitted, it can change parameters
+    case MAV_CMD_SET_MESSAGE_INTERVAL:
+    case MAV_CMD_GET_MESSAGE_INTERVAL:
+    case MAV_CMD_REQUEST_MESSAGE:
+        return true;
+    }
+    return false;
+}
+
+/*
+  check a packet from a port with Option::COMPANION, before it has any
+  effect: on routes, other links, scripts or the ground station failsafe
+ */
+bool GCS_MAVLINK::companion_check(uint8_t framing_status, const mavlink_message_t &msg)
+{
+    if (framing_status != MAVLINK_FRAMING_OK) {
+        return false;
+    }
+
+    int64_t target_system = 0;
+    int16_t target_component = 0;
+    MAVLink_routing::get_targets(msg, target_system, target_component);
+    const bool for_us = target_system == mavlink_system.sysid;
+
+    bool ok = false;
+    uint16_t command = 0;
+    switch (msg.msgid) {
+    case MAVLINK_MSG_ID_COMMAND_LONG:
+        command = mavlink_msg_command_long_get_command(&msg);
+        ok = for_us && companion_may_command(command,
+                                             mavlink_msg_command_long_get_param1(&msg),
+                                             mavlink_msg_command_long_get_param2(&msg));
+        break;
+    case MAVLINK_MSG_ID_COMMAND_INT:
+        command = mavlink_msg_command_int_get_command(&msg);
+        ok = for_us && companion_may_command(command,
+                                             mavlink_msg_command_int_get_param1(&msg),
+                                             mavlink_msg_command_int_get_param2(&msg));
+        break;
+    default:
+        ok = (for_us || target_system == 0) && companion_may_send(msg);
+        break;
+    }
+    // another system ID could stand for a ground station or another vehicle
+    if (ok && msg.sysid == mavlink_system.sysid) {
+        return true;
+    }
+
+    if (command != 0 && HAVE_PAYLOAD_SPACE(chan, COMMAND_ACK)) {
+        mavlink_msg_command_ack_send(chan, command, MAV_RESULT_DENIED, 0, 0, msg.sysid, msg.compid);
+    }
+
+    const uint32_t now_ms = AP_HAL::millis();
+    if (companion_refused_ms == 0 || now_ms - companion_refused_ms > 30000) {
+        companion_refused_ms = now_ms;
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "MAV%u: refused %s %u from %u/%u",
+                      unsigned(chan - MAVLINK_COMM_0 + 1),
+                      command != 0 ? "command" : "message",
+                      unsigned(command != 0 ? command : msg.msgid),
+                      unsigned(msg.sysid),
+                      unsigned(msg.compid));
+    }
+    return false;
 }
 
 void
@@ -2015,7 +2099,7 @@ GCS_MAVLINK::update_receive(uint32_t max_time_us)
 
         }
 #if AP_SCRIPTING_LUA_ENABLED
-        if (framing == MAVLINK_FRAMING_BAD_CRC) {
+        if (framing == MAVLINK_FRAMING_BAD_CRC && !option_enabled(Option::COMPANION)) {
             // This may be a valid message that we don't know the crc extra for, pass it to scripting which might
             AP_Scripting *scripting = AP_Scripting::get_singleton();
             if (scripting != nullptr) {
