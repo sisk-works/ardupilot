@@ -17357,6 +17357,18 @@ return update, 200
         '''ask for the release of a battery pack'''
         self.run_cmd(mavutil.mavlink.MAV_CMD_USER_1, p1=target, p2=code, want_result=want_result)
 
+    def can_stats(self, interface):
+        '''counters of a CAN interface: {name: count}'''
+        text, _ = self.ftp_burst_read("@SYS/can%u_stats.txt" % interface)
+        return {name: int(count) for name, count in (line.split(':') for line in text.decode().splitlines())}
+
+    def assert_no_lost_can_frames(self, interface):
+        '''the interface got frames and its queues never were full'''
+        stats = self.can_stats(interface)
+        self.progress("CAN %u: %s" % (interface + 1, str(stats)))
+        if stats['rx_received'] < 1000 or stats['rx_overflow'] or stats['tx_overflow']:
+            raise NotAchievedException("Lost CAN frames: %s" % str(stats))
+
     def fly_vesc_bus(self, bus):
         '''the test VESCBus with a running simulation of the bus'''
         FAILED = mavutil.mavlink.MAV_RESULT_FAILED
@@ -17592,6 +17604,9 @@ return update, 200
             seen.add((m.Inst, m.ID, m.Ser))
         if not {(2, 101, 1101), (1, 102, 1102)}.issubset(seen):
             raise NotAchievedException("Bad packs in the log: %s" % str(seen))
+
+        self.start_subtest("No frame of the bus is lost")
+        self.assert_no_lost_can_frames(0)
 
     def tests1c(self):
         '''return list of all tests'''
