@@ -3,6 +3,7 @@
 //! - [`motors`]: timing of motor commands, and who may send them
 //! - [`faults`]: asks the motor controllers for their fault code
 //! - [`packs`]: which pack is in which battery slot, lost packs, the sum of the packs
+//! - [`winch`]: a winch with a motor controller of its own
 //! - [`bus`]: all of it for one bus: events, alarms, arming checks, release of a pack
 //!
 //! Each function has a fixed upper limit of work. Nothing waits. Time is in
@@ -15,6 +16,7 @@ pub mod bus;
 pub mod faults;
 pub mod motors;
 pub mod packs;
+pub mod winch;
 
 /// Two threads can read the clock in one order and use the result in the
 /// other, so a time stamp can be this much in the future.

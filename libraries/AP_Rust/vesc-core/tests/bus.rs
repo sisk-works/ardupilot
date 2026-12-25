@@ -4,6 +4,7 @@
 use vesc_can::{cmd, Frame, PackState};
 use vesc_core::bus::{Alarm, Answer, Bus, Event, Limits, Refusal, What, NOTHING};
 use vesc_core::faults::{OWN_ID, SHORT_BUFFER};
+use vesc_core::winch;
 
 #[derive(Clone, Copy)]
 struct Pack {
@@ -44,7 +45,7 @@ impl World {
     fn new(now: u32, packs: &[Pack]) -> Self {
         let mut bus = Bus::default();
         bus.configure(&[1, 2]);
-        let limits = Limits { power: 3000.0, packs: 2, slots: 3, armed: false };
+        let limits = Limits { power: 3000.0, packs: 2, slots: 3, armed: false, winch: winch::Setup::default() };
         Self { now, bus, limits, packs: packs.to_vec(), motors: vec![1, 2], fault: 0, events: vec![], alarms: vec![] }
     }
 
@@ -288,7 +289,7 @@ fn nothing_is_an_alarm_on_the_ground() {
 #[test]
 fn a_vehicle_with_another_battery_has_no_alarm() {
     let mut w = World::new(0, &[]);
-    w.limits = Limits { power: 0.0, packs: 0, slots: 0, armed: true };
+    w.limits = Limits { armed: true, ..Limits::default() };
     w.run(10_000);
     assert_eq!(w.alarms, []);
     assert_eq!(w.bus.check(&w.limits, w.now).refusal, Refusal::None);
@@ -367,6 +368,61 @@ fn more_packs_than_slots() {
     assert_eq!(w.slots(), [100, 103, 102]);
 }
 
+const WINCH: winch::Setup = winch::Setup { steps: 1000.0, amps: 40.0, hold: 50.0, speed: 1.0, length: 15.0, id: 3 };
+
+/// Status 1 and 5 of the winch, with the line at `length` and `speed`
+fn winch_status(w: &mut World, length: f32, speed: f32) {
+    let rpm = ((speed * 10_000.0) as i32).to_be_bytes();
+    let tacho = ((length * 1000.0) as i32).to_be_bytes();
+    w.bus.receive(&Frame::new(cmd::STATUS, 3).bytes(&rpm).bytes(&[0; 4]), w.now);
+    w.bus.receive(&Frame::new(cmd::STATUS_5, 3).bytes(&tacho).bytes(&[2, 48, 0, 0]), w.now);
+}
+
+#[test]
+fn the_winch_pulls_a_pack_into_its_bay() {
+    let mut w = World::new(0, &[Pack::new(104, 11), Pack::new(110, 22)]);
+    w.bus.configure(&[1, 2, 3]);
+    w.limits.winch = WINCH;
+    w.run(1000);
+    let c = w.bus.check(&w.limits, w.now);
+    assert_eq!((c.refusal, c.id, c.n), (Refusal::MotorSilent, 3, 2));
+    // status 5 is off
+    w.motors.push(3);
+    w.run(1000);
+    let c = w.bus.check(&w.limits, w.now);
+    assert_eq!((c.refusal, c.id), (Refusal::WinchSilent, 3));
+    assert_eq!(w.bus.winch_command(winch::action::RETRACT, 0.0, 0.0, w.now), winch::Answer::Silent);
+    // nobody has 12 m of line at the start
+    w.motors.pop();
+    winch_status(&mut w, 9.0, 0.0);
+    assert_eq!(w.bus.check(&w.limits, w.now).refusal, Refusal::None);
+    assert_eq!(w.bus.winch_command(winch::action::RETRACT, 0.0, 0.0, w.now), winch::Answer::Started);
+    w.take();
+    for step in 0..110u8 {
+        w.run(100);
+        winch_status(&mut w, 9.0 - f32::from(step) * 0.1, -1.0);
+        if step == 105 {
+            w.packs.push(Pack { state: PackState::Check, ..Pack::new(107, 33) });
+        }
+    }
+    for _ in 0..12 {
+        w.run(100);
+        winch_status(&mut w, -1.9, 0.0);
+    }
+    assert_eq!(w.take(), [(What::PackFound, 107, 2), (What::WinchPack, 107, 0)]);
+    let (winch, motor) = w.bus.winch();
+    assert_eq!((winch.state(), winch.length()), (winch::State::Hold, -1.9));
+    assert_eq!(motor.unwrap().v_in, 56.0);
+    // the winch is free after the flight
+    w.limits.armed = true;
+    w.run(300);
+    assert_eq!(w.bus.winch().0.state(), winch::State::Hold);
+    w.limits.armed = false;
+    w.run(300);
+    assert_eq!(w.bus.winch().0.state(), winch::State::Off);
+    assert_eq!(w.alarms, []);
+}
+
 #[test]
 fn random_frames() {
     let mut bus = Bus::default();
@@ -376,7 +432,7 @@ fn random_frames() {
         r = r.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (r >> 32) as u32
     };
-    let limits = Limits { power: 3000.0, packs: 2, slots: 200, armed: true };
+    let limits = Limits { power: 3000.0, packs: 2, slots: 200, armed: true, winch: WINCH };
     for n in 0..3_000_000u32 {
         let now = n / 4;
         let id = [random() % 256, 100 + random() % 20][(n % 2) as usize];
@@ -391,6 +447,9 @@ fn random_frames() {
             while bus.pop_event().is_some() {}
             bus.release((random() % 120) as u8, now);
             let _ = bus.check(&limits, now);
+            let number = f32::from_bits(random());
+            bus.winch_command((random() % 8) as u8, number, f32::from_bits(random()), now);
+            assert!(bus.winch().0.length().is_finite());
             // a pack has one slot at most
             let mut serials: Vec<u32> = (0..8).filter_map(|s| bus.packs().in_slot(s).map(|(k, _)| k.serial)).collect();
             let count = serials.len();

@@ -88,9 +88,35 @@ pub struct ApVescTotal {
     pub soc: f32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ApWinch {
+    pub state: u8,
+    pub healthy: bool,
+    pub full: bool,
+    pub length: f32,
+    pub target: f32,
+    pub speed: f32,
+    pub current: f32,
+    pub current_in: f32,
+    pub v_in: f32,
+    pub temp_motor: f32,
+}
+
 /// Compares the struct sizes of the C header with these here. The header calls it with its own sizes.
 #[no_mangle]
-pub extern "C" fn ap_vesc_abi_check(vesc: u32, motors: u32, frame: u32, motor: u32, pack: u32, total: u32, limits: u32, event: u32, check: u32) -> bool {
+pub extern "C" fn ap_vesc_abi_check(
+    vesc: u32,
+    motors: u32,
+    frame: u32,
+    motor: u32,
+    pack: u32,
+    total: u32,
+    limits: u32,
+    event: u32,
+    check: u32,
+    winch: u32,
+) -> bool {
     let same = |c: u32, r: usize| usize::try_from(c).is_ok_and(|c| c == r);
     same(vesc, size_of::<ApVesc>())
         && same(motors, size_of::<ApMotors>())
@@ -101,6 +127,7 @@ pub extern "C" fn ap_vesc_abi_check(vesc: u32, motors: u32, frame: u32, motor: u
         && same(limits, size_of::<Limits>())
         && same(event, size_of::<Event>())
         && same(check, size_of::<Check>())
+        && same(winch, size_of::<ApWinch>())
 }
 
 // The bus
@@ -273,6 +300,42 @@ pub unsafe extern "C" fn ap_vesc_may_arm(p: *mut ApVesc, limits: *const Limits, 
     };
     // SAFETY: condition of this function.
     unsafe { put(out, Some(check)) && check.refusal == Refusal::None }
+}
+
+/// `action` is a value of `WINCH_ACTIONS` in MAVLink, `length` in m and `rate` in m/s are positive for more line. The result is `enum ap_winch_answer`.
+///
+/// # Safety
+/// See [`bus`].
+#[no_mangle]
+pub unsafe extern "C" fn ap_winch_command(p: *mut ApVesc, action: u8, length: f32, rate: f32, now_ms: u32) -> u8 {
+    // SAFETY: condition of this function.
+    unsafe { bus(p) }.map_or(vesc_core::winch::Answer::None, |bus| bus.winch_command(action, length, rate, now_ms)) as u8
+}
+
+/// False: the winch never sent anything.
+///
+/// # Safety
+/// See [`bus`]. `out` is null or points to an `ApWinch`.
+#[no_mangle]
+pub unsafe extern "C" fn ap_winch_get(p: *mut ApVesc, now_ms: u32, out: *mut ApWinch) -> bool {
+    // SAFETY: condition of this function.
+    let winch = unsafe { bus(p) }.and_then(|bus| {
+        let (w, m) = bus.winch();
+        m.map(|m| ApWinch {
+            state: w.state() as u8,
+            healthy: vesc_core::winch::ready(Some(m), now_ms),
+            full: w.full(),
+            length: w.length(),
+            target: w.target(),
+            speed: w.speed(m.erpm),
+            current: m.current,
+            current_in: m.current_in,
+            v_in: m.v_in,
+            temp_motor: m.temp_motor,
+        })
+    });
+    // SAFETY: condition of this function.
+    unsafe { put(out, winch) }
 }
 
 // Motor commands

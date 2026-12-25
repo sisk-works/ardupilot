@@ -8,9 +8,10 @@ use crate::age;
 use crate::faults::Faults;
 use crate::motors::MOTORS;
 use crate::packs::{News, Packs, LOST_MS};
+use crate::winch::{self, End, Winch};
 use vesc_can::monitor::{Release, Releaser};
 use vesc_can::motor::{Motor, Motors};
-use vesc_can::Frame;
+use vesc_can::{cmd, Frame};
 
 /// Motor controllers send their status at 50 Hz.
 pub const MOTOR_SILENT_MS: u32 = 1000;
@@ -30,6 +31,7 @@ pub struct Limits {
     /// Battery slots for single packs
     pub slots: u8,
     pub armed: bool,
+    pub winch: winch::Setup,
 }
 
 /// What happened, for a message to the operator
@@ -55,6 +57,15 @@ pub enum What {
     /// `value` is the fault code
     MotorFault = 12,
     MotorFaultGone = 13,
+    /// The line has the length of the command
+    WinchThere = 14,
+    WinchStalled = 15,
+    /// The hook is at the reel
+    WinchFull = 16,
+    /// `id` is the pack that the winch pulled into its bay
+    WinchPack = 17,
+    /// The controller or the main loop was silent
+    WinchStopped = 18,
 }
 
 /// `id` is the CAN ID of the pack or the motor controller
@@ -115,6 +126,8 @@ pub enum Refusal {
     FewPacks = 5,
     /// `value` is the power in W
     LowPower = 6,
+    /// The controller of the winch does not send status 1 and 5
+    WinchSilent = 7,
 }
 
 #[repr(C)]
@@ -196,6 +209,8 @@ pub struct Bus {
     no_pack: Lasting,
     /// A pack carried the bus since the start. If not, the vehicle has another battery.
     has_packs: bool,
+    winch: Winch,
+    armed: bool,
 }
 
 fn whole(v: f32) -> u16 {
@@ -203,7 +218,7 @@ fn whole(v: f32) -> u16 {
 }
 
 impl Bus {
-    /// CAN ID of motor 1, 2, ... More than [`MOTORS`] are not used.
+    /// CAN ID of motor 1, 2, ... and then of the winch. More than [`MOTORS`] are not used.
     pub fn configure(&mut self, ids: &[u8]) {
         self.ids.iter_mut().zip(ids).for_each(|(place, id)| *place = *id);
         self.count = u8::try_from(ids.len().min(MOTORS)).unwrap_or(0);
@@ -215,15 +230,19 @@ impl Bus {
 
     /// Takes a frame from the bus. False: it is not for us.
     pub fn receive(&mut self, frame: &Frame, now: u32) -> bool {
-        self.faults.receive(self.ids.get(..usize::from(self.count)).unwrap_or(&[]), frame).is_some()
-            || self.status.receive(frame, now)
-            || self.packs.receive(frame, now)
+        if self.status.receive(frame, now) {
+            if frame.cmd() == Some(cmd::STATUS_5) && frame.id() == self.winch.id() {
+                self.status.get(frame.id()).into_iter().for_each(|m| self.winch.follow(m.tacho));
+            }
+            return true;
+        }
+        self.faults.receive(self.ids.get(..usize::from(self.count)).unwrap_or(&[]), frame).is_some() || self.packs.receive(frame, now)
     }
 
     /// The next frame to send, or `None`. Motor commands are in [`crate::motors`].
     pub fn next_frame(&mut self, now: u32) -> Option<Frame> {
         let ids = self.ids.get(..usize::from(self.count)).unwrap_or(&[]);
-        self.first.take().or_else(|| self.releaser.poll(self.packs.table(), now)).or_else(|| self.faults.request(ids, now))
+        self.first.take().or_else(|| self.releaser.poll(self.packs.table(), now)).or_else(|| self.winch.frame(now)).or_else(|| self.faults.request(ids, now))
     }
 
     /// Finds what changed. Call it at about 10 Hz.
@@ -237,6 +256,9 @@ impl Bus {
                 News::Lost(id) => (What::PackLost, id, 0),
                 News::Fault(id) => (What::PackFault, id, 0),
             };
+            if what == What::PackFound {
+                self.winch.on_pack(id, now);
+            }
             events.push(Event { what, id, n, value: 0 });
             alarm = alarm.max(match what {
                 What::PackLost => Alarm::PackLost,
@@ -246,6 +268,7 @@ impl Bus {
         });
         self.watch_release();
         self.watch_motors(now);
+        self.watch_winch(limits, now);
         alarm = alarm.max(self.watch_power(limits, now));
         // An event on the ground must not start a failsafe after the takeoff.
         self.alarm = if limits.armed { self.alarm.max(alarm) } else { Alarm::None };
@@ -280,6 +303,23 @@ impl Bus {
             }
             *watch = Watch { alive, fault };
         }
+    }
+
+    fn watch_winch(&mut self, limits: &Limits, now: u32) {
+        let setup = &limits.winch;
+        if core::mem::replace(&mut self.armed, limits.armed) && !limits.armed {
+            // the current that holds the line makes the motor hot
+            self.winch.command(winch::action::RELAXED, 0.0, 0.0, true);
+        }
+        let (what, id) = match self.winch.tick(setup, self.status.get(setup.id), now) {
+            None => return,
+            Some(End::There) => (What::WinchThere, 0),
+            Some(End::Stalled) => (What::WinchStalled, 0),
+            Some(End::Full) => (What::WinchFull, 0),
+            Some(End::Pack(id)) => (What::WinchPack, id),
+            Some(End::Silent) => (What::WinchStopped, 0),
+        };
+        self.events.push(Event { what, id, ..Event::default() });
     }
 
     /// The packs together, only for a vehicle that is armed: on the ground they come and go.
@@ -323,6 +363,18 @@ impl Bus {
     pub fn motor(&self, n: u8) -> Option<(&Motor, u8)> {
         let id = self.ids().get(usize::from(n))?;
         Some((self.status.get(*id)?, self.faults.code(n)))
+    }
+
+    /// The winch, and the last status of its controller
+    #[must_use]
+    pub fn winch(&self) -> (&Winch, Option<&Motor>) {
+        (&self.winch, self.status.get(self.winch.id()))
+    }
+
+    /// See [`Winch::command`]
+    pub fn winch_command(&mut self, action: u8, length: f32, rate: f32, now: u32) -> winch::Answer {
+        let ready = winch::ready(self.status.get(self.winch.id()), now);
+        self.winch.command(action, length, rate, ready)
     }
 
     #[must_use]
@@ -370,6 +422,9 @@ impl Bus {
                 Some((_, 0)) => {}
                 Some((_, fault)) => return bad(Refusal::MotorFault, u16::from(fault)),
             }
+        }
+        if limits.winch.id != 0 && !winch::ready(self.status.get(limits.winch.id), now) {
+            return Check { refusal: Refusal::WinchSilent, id: limits.winch.id, ..Check::default() };
         }
         if let Some(id) = self.packs.with_fault(now) {
             return Check { refusal: Refusal::PackFault, id, ..Check::default() };

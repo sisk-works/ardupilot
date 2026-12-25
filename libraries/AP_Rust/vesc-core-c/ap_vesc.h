@@ -63,12 +63,23 @@ bool ap_motors_frame(const ap_motors *m, uint8_t n, uint32_t now_ms, ap_vesc_fra
  */
 typedef struct { uint64_t words[768]; } ap_vesc;
 
+// a winch with a VESC of its own. It moves only when all values are there
+typedef struct {
+    float steps;                // tachometer steps for 1 m of line. Negative: a positive speed pulls the line in
+    float amps;                 // limit of the motor current when it moves
+    float hold;                 // motor current that holds the line
+    float speed;                // m/s, the largest speed
+    float length;               // m, the most line that goes out
+    uint8_t id;                 // CAN ID, 0 = no winch
+} ap_winch_setup;
+
 // values from parameters, and the state of the vehicle
 typedef struct {
     float power;                // W, the packs must be able to give this. 0 = no limit
     uint8_t packs;              // packs that must carry the bus before arming
     uint8_t slots;              // battery slots for single packs
     bool armed;
+    ap_winch_setup winch;
 } ap_vesc_limits;
 
 typedef struct {
@@ -139,10 +150,15 @@ enum ap_vesc_what {
     AP_VESC_RELEASE_FAILED,
     AP_VESC_LOW_POWER,          // value is the power in W
     AP_VESC_NO_PACK,
-    AP_VESC_MOTOR_FOUND,        // n is the motor, from 0
+    AP_VESC_MOTOR_FOUND,        // n is the motor, from 0. The winch comes after the last motor
     AP_VESC_MOTOR_SILENT,
     AP_VESC_MOTOR_FAULT,        // value is the fault code
     AP_VESC_MOTOR_FAULT_GONE,
+    AP_VESC_WINCH_THERE,        // the line has the length of the command
+    AP_VESC_WINCH_STALLED,
+    AP_VESC_WINCH_FULL,         // the hook is at the reel
+    AP_VESC_WINCH_PACK,         // id is the pack that came into the bay
+    AP_VESC_WINCH_STOPPED,      // the controller or the main loop was silent
 };
 
 typedef struct {
@@ -177,6 +193,7 @@ enum ap_vesc_refusal {
     AP_VESC_REFUSE_PACK_FAULT,
     AP_VESC_REFUSE_FEW_PACKS,   // n packs carry the bus, value are necessary
     AP_VESC_REFUSE_LOW_POWER,   // value is the power in W
+    AP_VESC_REFUSE_WINCH_SILENT, // status 1 or 5 does not come
 };
 
 typedef struct {
@@ -186,7 +203,36 @@ typedef struct {
     uint16_t value;
 } ap_vesc_check;
 
-// ids: CAN ID of motor 1, 2, ...
+enum ap_winch_state {
+    AP_WINCH_OFF,               // no commands go out
+    AP_WINCH_HOLD,
+    AP_WINCH_OUT,
+    AP_WINCH_IN,
+};
+
+typedef struct {
+    uint8_t state;
+    bool healthy;               // status 1 and 5 come
+    bool full;                  // the hook is at the reel
+    float length;               // m of line that are out
+    float target;               // m, end of the movement
+    float speed;                // m/s, positive = out
+    float current;              // A in the motor
+    float current_in;           // A from the battery
+    float v_in;
+    float temp_motor;
+} ap_winch;
+
+enum ap_winch_answer {
+    AP_WINCH_STARTED,
+    AP_WINCH_NONE,              // the vehicle has no winch
+    AP_WINCH_NOT_SET,           // a value in ap_winch_setup is missing
+    AP_WINCH_SILENT,
+    AP_WINCH_WRONG,             // not a number, or not an action of this winch
+    AP_WINCH_TOO_LONG,
+};
+
+// ids: CAN ID of motor 1, 2, ... and then of the winch
 bool ap_vesc_init(ap_vesc *v, const uint8_t *ids, uint8_t count);
 // true when the frame gave new values
 bool ap_vesc_receive(ap_vesc *v, uint32_t eid, const uint8_t *data, uint8_t len, uint32_t now_ms);
@@ -204,15 +250,19 @@ bool ap_vesc_get_total(ap_vesc *v, uint32_t now_ms, ap_vesc_total *out);
 // id 0 is the pack with the lowest charge. Writes the ID of the pack
 uint8_t ap_vesc_release(ap_vesc *v, uint8_t *id, uint32_t now_ms);
 bool ap_vesc_may_arm(ap_vesc *v, const ap_vesc_limits *limits, uint32_t now_ms, ap_vesc_check *out);
+// action: WINCH_ACTIONS of MAVLink. length in m, rate in m/s, positive = more line, rate 0 = the largest speed
+uint8_t ap_winch_command(ap_vesc *v, uint8_t action, float length, float rate, uint32_t now_ms);
+// false when the winch never sent anything
+bool ap_winch_get(ap_vesc *v, uint32_t now_ms, ap_winch *out);
 
 // check it one time at the start. false: this header and the library are from different versions
 bool ap_vesc_abi_check(uint32_t vesc, uint32_t motors, uint32_t frame, uint32_t motor, uint32_t pack,
-                       uint32_t total, uint32_t limits, uint32_t event, uint32_t check);
+                       uint32_t total, uint32_t limits, uint32_t event, uint32_t check, uint32_t winch);
 static inline bool ap_vesc_abi_ok(void)
 {
     return ap_vesc_abi_check(sizeof(ap_vesc), sizeof(ap_motors), sizeof(ap_vesc_frame), sizeof(ap_vesc_motor),
                              sizeof(ap_vesc_pack), sizeof(ap_vesc_total), sizeof(ap_vesc_limits),
-                             sizeof(ap_vesc_event), sizeof(ap_vesc_check));
+                             sizeof(ap_vesc_event), sizeof(ap_vesc_check), sizeof(ap_winch));
 }
 
 #ifdef __cplusplus
