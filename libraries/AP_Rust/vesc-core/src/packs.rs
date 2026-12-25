@@ -15,7 +15,7 @@ use vesc_can::{cmd, Frame, PackState, PACK_MAX, PEER_AGE_MS};
 
 /// Battery slots of the autopilot
 pub const SLOTS: usize = 8;
-/// A pack that did not carry the bus for this time, and did not say that it leaves, is lost.
+/// A pack that did not carry the bus for this time, and did not say that it leaves or has a fault, is lost.
 pub const LOST_MS: u32 = 1000;
 /// A pack that is silent for this time is not in its dock.
 pub const GONE_MS: u32 = 1000;
@@ -161,7 +161,10 @@ impl Packs {
                 if k.announced && age(now, t) >= PEER_AGE_MS {
                     k.carried = None;
                     tell(News::Off(k.id));
-                } else if age(now, t) >= LOST_MS {
+                } else if age(now, t) >= LOST_MS && k.has_fault(now) {
+                    // the news is the fault
+                    k.carried = None;
+                } else if age(now, t) >= LOST_MS && k.fault.is_none() {
                     (k.carried, k.lost) = (None, true);
                     tell(News::Lost(k.id));
                 }

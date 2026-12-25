@@ -52,12 +52,12 @@ impl World {
         for _ in 0..ms {
             self.now = self.now.wrapping_add(1);
             let now = self.now;
-            if now.is_multiple_of(10) {
+            if now % 10 == 0 {
                 for p in &self.packs {
                     self.bus.receive(&p.share(), now);
                 }
             }
-            if now.is_multiple_of(200) {
+            if now % 200 == 0 {
                 for p in &self.packs {
                     self.bus.receive(&Frame::new(cmd::BMS_V_TOT, p.id).f32_auto(38.0).f32_auto(56.0), now);
                     self.bus.receive(&Frame::new(cmd::BMS_I, p.id).f32_auto(p.amps * 1.5).f32_auto(p.amps * 1.5), now);
@@ -65,7 +65,7 @@ impl World {
                     self.bus.receive(&Frame::new(cmd::BMS_SOC_SOH_TEMP_STAT, p.id).bytes(&[15, 0, 15, 0, soc, 255, 30, 0]), now);
                 }
             }
-            if now.is_multiple_of(20) {
+            if now % 20 == 0 {
                 for id in &self.motors {
                     self.bus.receive(&Frame::new(cmd::STATUS, *id).bytes(&[0, 0, 0x10, 0, 0, 10, 0, 100]), now);
                 }
@@ -73,7 +73,7 @@ impl World {
             if let Some(f) = self.bus.next_frame(now) {
                 self.answer(&f);
             }
-            if now.is_multiple_of(100) {
+            if now % 100 == 0 {
                 self.bus.tick(&self.limits, now);
                 while let Some(Event { what, id, n, .. }) = self.bus.pop_event() {
                     self.events.push((what, id, n));
@@ -235,6 +235,27 @@ fn a_fault_must_last() {
     w.run(5000);
     assert_eq!(w.alarms, [Alarm::PackFault]);
     assert_eq!(w.bus.check(&w.limits, w.now).refusal, Refusal::PackFault);
+}
+
+#[test]
+fn a_fault_in_flight_is_not_a_loss() {
+    let mut w = flying();
+    let _ = w.take();
+    let id = w.packs[0].id;
+    w.packs[0].state = PackState::Fault;
+    w.run(5000);
+    assert_eq!(w.alarms, [Alarm::PackFault]);
+    assert_eq!(w.take(), [(What::PackFault, id, 0)]);
+
+    // a short fault, and then it does not come back
+    let mut w = flying();
+    let _ = w.take();
+    w.packs[0].state = PackState::Fault;
+    w.run(900);
+    w.packs[0].state = PackState::Check;
+    w.run(5000);
+    assert_eq!(w.alarms, [Alarm::PackLost]);
+    assert_eq!(w.take(), [(What::PackLost, id, 0)]);
 }
 
 #[test]
