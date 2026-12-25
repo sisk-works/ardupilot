@@ -18,16 +18,14 @@
 #if AP_VESCCAN_ENABLED
 
 #include <AP_BoardConfig/AP_BoardConfig.h>
+#include <AP_Logger/AP_Logger.h>
 #include <GCS_MAVLink/GCS.h>
 #include <SRV_Channel/SRV_Channel.h>
-#if HAL_LINUX_IOLINK_ENABLED
+#if CONFIG_HAL_BOARD == HAL_BOARD_LINUX && HAL_LINUX_IOLINK_ENABLED
 #include <AP_HAL_Linux/IOLink.h>
 #endif
 
 extern const AP_HAL::HAL &hal;
-
-// a motor controller sends its status at 50Hz
-#define MOTOR_SILENT_MS 1000
 
 // status frames
 #define VESC_STATUS 9
@@ -97,6 +95,21 @@ const AP_Param::GroupInfo AP_VESCCAN::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("OPTIONS", 8, AP_VESCCAN, _options, 0),
 
+    // @Param: PACKS
+    // @DisplayName: VESC battery packs for the takeoff
+    // @Description: Number of battery packs that must carry the bus before arming. With 2 or more a pack can fail or go out in flight
+    // @Range: 0 20
+    // @User: Standard
+    AP_GROUPINFO("PACKS", 9, AP_VESCCAN, _min_packs, 0),
+
+    // @Param: PWR_LOW
+    // @DisplayName: VESC low battery power
+    // @Description: The battery packs report the current that they can give now. When all packs together can give less than this power for 3 seconds, the action of BATT_FS_LOW_ACT starts. It also stops arming. 0 switches this off
+    // @Units: W
+    // @Range: 0 50000
+    // @User: Standard
+    AP_GROUPINFO("PWR_LOW", 10, AP_VESCCAN, _low_power, 0),
+
     AP_GROUPEND
 };
 
@@ -136,7 +149,7 @@ void AP_VESCCAN::init()
 
 bool AP_VESCCAN::is_current_mode() const
 {
-    return _mode == VESC_CURRENT || _mode == VESC_CURRENT_REL;
+    return _mode == AP_MOTORS_CURRENT || _mode == AP_MOTORS_CURRENT_REL;
 }
 
 /*
@@ -182,58 +195,250 @@ void AP_VESCCAN::update()
     driver->set_throttle(values, _num_motors, armed);
 }
 
+ap_vesc_limits AP_VESCCAN::limits() const
+{
+    ap_vesc_limits l {};
+    l.power = MAX(_low_power.get(), 0);
+    l.packs = constrain_int16(_min_packs, 0, 20);
+    l.slots = _num_slots;
+    l.armed = hal.util->get_soft_armed();
+    return l;
+}
+
 bool AP_VESCCAN::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
 {
     auto *driver = _driver.load();
     if (driver == nullptr) {
-        if (_motor_mask != 0) {
+        if (_motor_mask != 0 || _min_packs > 0) {
             hal.util->snprintf(failure_msg, failure_msg_len, "VESC: no CAN port has the protocol");
             return false;
         }
         return true;
     }
-    if (driver->release_active()) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: a battery pack is being released");
-        return false;
-    }
-    if (_num_motors == 0) {
-        return true;
-    }
-    if ((_mode == VESC_CURRENT || _mode == VESC_ERPM) && !is_positive(_scale)) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: set VESC_SCALE");
-        return false;
-    }
-    if (driver->sender() == AP_MOTORS_WAIT) {
-        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: another node commands the motors");
-        return false;
-    }
-    for (uint8_t i=0; i<_num_motors; i++) {
-        vesc_motor m;
-        if (!driver->motor(motor_id(i), m) || m.age_status > MOTOR_SILENT_MS) {
-            hal.util->snprintf(failure_msg, failure_msg_len, "VESC: motor %u (ID %u) is silent",
-                               unsigned(i + 1), unsigned(motor_id(i)));
+    if (_num_motors > 0) {
+        if ((_mode == AP_MOTORS_CURRENT || _mode == AP_MOTORS_ERPM) && !is_positive(_scale)) {
+            hal.util->snprintf(failure_msg, failure_msg_len, "VESC: set VESC_SCALE");
+            return false;
+        }
+        if (driver->sender() == AP_MOTORS_WAIT) {
+            hal.util->snprintf(failure_msg, failure_msg_len, "VESC: another node commands the motors");
             return false;
         }
     }
-    return true;
+    const ap_vesc_limits l = limits();
+    if ((l.packs > 0 || is_positive(l.power)) && !_have_total) {
+        // nobody starts a failsafe when a pack is lost
+        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: no battery monitor has type 33");
+        return false;
+    }
+    ap_vesc_check c {};
+    if (driver->may_arm(l, c)) {
+        return true;
+    }
+    switch (ap_vesc_refusal(c.refusal)) {
+    case AP_VESC_RELEASE_ACTIVE:
+        hal.util->snprintf(failure_msg, failure_msg_len, "Pack %u: release is not complete", unsigned(c.id));
+        break;
+    case AP_VESC_REFUSE_MOTOR_SILENT:
+        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: motor %u (ID %u) is silent", unsigned(c.n + 1), unsigned(c.id));
+        break;
+    case AP_VESC_REFUSE_MOTOR_FAULT:
+        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: motor %u (ID %u) has fault %u", unsigned(c.n + 1), unsigned(c.id), unsigned(c.value));
+        break;
+    case AP_VESC_REFUSE_PACK_FAULT:
+        hal.util->snprintf(failure_msg, failure_msg_len, "Pack %u: has a fault", unsigned(c.id));
+        break;
+    case AP_VESC_REFUSE_FEW_PACKS:
+        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: %u of %u packs carry the bus", unsigned(c.n), unsigned(c.value));
+        break;
+    case AP_VESC_REFUSE_LOW_POWER:
+        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: packs can only give %u W", unsigned(c.value));
+        break;
+    case AP_VESC_MAY_ARM:
+        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: driver error");
+        break;
+    }
+    return false;
 }
 
-bool AP_VESCCAN::release_pack(uint8_t id)
+uint8_t AP_VESCCAN::add_slot(uint8_t instance)
+{
+    if (_num_slots >= MAX_SLOTS) {
+        return NO_SLOT;
+    }
+    _slot_instance[_num_slots] = instance;
+    return _num_slots++;
+}
+
+void AP_VESCCAN::update_10Hz()
 {
     auto *driver = _driver.load();
     if (driver == nullptr) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: no VESC bus", unsigned(id));
+        return;
+    }
+    driver->tick(limits());
+    ap_vesc_event event;
+    // the list in the driver has 16 events
+    for (uint8_t i=0; i<16 && driver->next_event(event); i++) {
+        show_event(event);
+    }
+#if HAL_LOGGING_ENABLED
+    write_log();
+#endif
+}
+
+void AP_VESCCAN::battery_name(uint8_t slot, char *buf, uint8_t len) const
+{
+    if (slot < _num_slots) {
+        hal.util->snprintf(buf, len, "is battery %u", unsigned(_slot_instance[slot] + 1));
+    } else {
+        hal.util->snprintf(buf, len, _num_slots > 0 ? "found, no free battery slot" : "found");
+    }
+}
+
+void AP_VESCCAN::show_event(const ap_vesc_event &e) const
+{
+    const unsigned id = e.id;
+    const unsigned motor_num = e.n + 1;
+    switch (ap_vesc_what(e.what)) {
+    case AP_VESC_NOTHING:
+        break;
+    case AP_VESC_PACK_FOUND: {
+        char name[32];
+        battery_name(e.n, name, sizeof(name));
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Pack %u: %s", id, name);
+        break;
+    }
+    case AP_VESC_PACK_OFF:
+        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Pack %u: off the bus", id);
+        break;
+    case AP_VESC_PACK_GONE:
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Pack %u: gone", id);
+        break;
+    case AP_VESC_PACK_LOST:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Pack %u: lost", id);
+        break;
+    case AP_VESC_PACK_FAULT_FOUND:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Pack %u: fault", id);
+        break;
+    case AP_VESC_RELEASED:
+        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Pack %u: released, remove it", id);
+        break;
+    case AP_VESC_RELEASE_FAILED:
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: release failed", id);
+        break;
+    case AP_VESC_LOW_POWER:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Packs can only give %u W", unsigned(e.value));
+        break;
+    case AP_VESC_NO_PACK:
+        GCS_SEND_TEXT(MAV_SEVERITY_EMERGENCY, "No pack carries the bus");
+        break;
+    case AP_VESC_MOTOR_FOUND:
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "VESC: motor %u (ID %u) found", motor_num, id);
+        break;
+    case AP_VESC_MOTOR_SILENT:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "VESC: motor %u (ID %u) is silent", motor_num, id);
+        break;
+    case AP_VESC_MOTOR_FAULT:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "VESC: motor %u (ID %u) fault %u", motor_num, id, unsigned(e.value));
+        break;
+    case AP_VESC_MOTOR_FAULT_GONE:
+        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "VESC: motor %u (ID %u) fault %u is gone", motor_num, id, unsigned(e.value));
+        break;
+    }
+}
+
+#if HAL_LOGGING_ENABLED
+/*
+  which pack is in which battery. The values of the battery are in BAT
+ */
+void AP_VESCCAN::write_log()
+{
+    for (uint8_t i=0; i<_num_slots; i++) {
+        ap_vesc_pack p;
+        if (!pack(i, p)) {
+            continue;
+        }
+        // @LoggerMessage: VPCK
+        // @Description: Battery pack on the VESC bus
+        // @Field: TimeUS: Time since system startup
+        // @Field: Inst: battery instance number, as in BAT
+        // @Field: ID: CAN ID of the pack
+        // @Field: Ser: low 24 bits of the serial number
+        // @Field: St: state: 0 sleep, 1 check, 2 precharge, 3 match, 4 carries the bus, 5 leaves, 6 released, 7 fault
+        // @Field: Lost: 1 when the pack went off the bus without a word
+        // @Field: Vbus: voltage of the bus at the pack
+        // @Field: Ibus: current into the bus
+        // @Field: Imax: largest current that the pack can give now
+        AP::logger().WriteStreaming("VPCK", "TimeUS,Inst,ID,Ser,St,Lost,Vbus,Ibus,Imax", "s#----vAA", "F-----000", "QBBIBBfff",
+                                    AP_HAL::micros64(),
+                                    _slot_instance[i],
+                                    p.id,
+                                    p.serial,
+                                    p.state,
+                                    uint8_t(p.lost),
+                                    double(p.v_bus),
+                                    double(p.i_bus),
+                                    double(p.i_max));
+    }
+}
+#endif  // HAL_LOGGING_ENABLED
+
+uint8_t AP_VESCCAN::check_release_params(float param1, float param2)
+{
+    // not a number is also wrong
+    if (!(param1 >= 0 && param1 <= 119)) {
+        return 1;
+    }
+    return is_equal(param2, float(RELEASE_CODE)) ? 0 : 2;
+}
+
+bool AP_VESCCAN::release_pack(uint8_t target)
+{
+    auto *driver = _driver.load();
+    if (driver == nullptr) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Release refused: no VESC bus");
         return false;
     }
     if (hal.util->get_soft_armed() && (_options & uint8_t(Option::RELEASE_WHEN_ARMED)) == 0) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: no release when armed", unsigned(id));
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Release refused: armed, see VESC_OPTIONS");
         return false;
     }
-    if (!driver->release_pack(id)) {
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: release refused, no other pack", unsigned(id));
-        return false;
+    uint8_t id = target;
+    if (target > 0 && target < 100) {
+        // the number of a battery
+        id = 0;
+        for (uint8_t i=0; i<_num_slots; i++) {
+            ap_vesc_pack p;
+            if (_slot_instance[i] + 1 == target && pack(i, p)) {
+                id = p.id;
+            }
+        }
+        if (id == 0) {
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Release refused: no pack is battery %u", unsigned(target));
+            return false;
+        }
     }
-    return true;
+    const char *reason = nullptr;
+    switch (driver->release_pack(id)) {
+    case AP_VESC_RELEASE_STARTED:
+        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Pack %u: release started", unsigned(id));
+        return true;
+    case AP_VESC_RELEASE_UNKNOWN:
+        reason = "not found";
+        break;
+    case AP_VESC_RELEASE_LAST_PACK:
+        reason = "no other pack";
+        break;
+    case AP_VESC_RELEASE_TOO_WEAK:
+        reason = "others too weak";
+        break;
+    case AP_VESC_RELEASE_BUSY:
+        reason = "other release active";
+        break;
+    }
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: release refused, %s", unsigned(id), reason);
+    return false;
 }
 
 AP_VESCCAN_Driver::AP_VESCCAN_Driver(const AP_VESCCAN &front) :
@@ -244,13 +449,13 @@ AP_VESCCAN_Driver::AP_VESCCAN_Driver(const AP_VESCCAN &front) :
 
 bool AP_VESCCAN_Driver::start()
 {
-    if (!ap_rust_abi_ok() || !vesc_bus_init(&_bus) || !ap_motors_init(&_motors)) {
-        return false;
-    }
     uint8_t ids[16];
     const uint8_t count = MIN(_front.num_motors(), ARRAY_SIZE(ids));
     for (uint8_t i=0; i<count; i++) {
         ids[i] = _front.motor_id(i);
+    }
+    if (!ap_vesc_abi_ok() || !ap_vesc_init(&_vesc, ids, count) || !ap_motors_init(&_motors)) {
+        return false;
     }
     ap_motors_configure(&_motors, _front.command_mode(), _front.command_scale(), ids, count);
 
@@ -261,7 +466,7 @@ bool AP_VESCCAN_Driver::start()
 
 void AP_VESCCAN_Driver::set_throttle(const float *values, uint8_t count, bool armed)
 {
-    ap_motors_set(&_motors, values, count, armed, AP_HAL::micros64());
+    ap_motors_set(&_motors, values, count, armed, AP_HAL::millis());
 }
 
 /*
@@ -274,6 +479,8 @@ void AP_VESCCAN_Driver::loop()
     }
     const uint32_t period_us = 1000000UL / _front.rate_hz();
     uint64_t next_us = AP_HAL::micros64();
+    ap_vesc_frame frame {};
+    bool have_frame = false;
     while (true) {
         next_us += period_us;
         const uint64_t now_us = AP_HAL::micros64();
@@ -282,29 +489,37 @@ void AP_VESCCAN_Driver::loop()
         } else {
             next_us = now_us;
         }
-        send_motors(AP_HAL::micros64());
-        poll_release();
+        send_motors();
+        // release frames and questions. A full bus does not remove them
+        if (!have_frame) {
+            WITH_SEMAPHORE(_sem);
+            have_frame = ap_vesc_next_frame(&_vesc, AP_HAL::millis(), &frame);
+        }
+        if (have_frame && send(frame)) {
+            have_frame = false;
+        }
     }
 }
 
-void AP_VESCCAN_Driver::send_motors(uint64_t now_us)
+void AP_VESCCAN_Driver::send_motors()
 {
-#if HAL_LINUX_IOLINK_ENABLED
+#if CONFIG_HAL_BOARD == HAL_BOARD_LINUX && HAL_LINUX_IOLINK_ENABLED
     const enum ap_motors_link link = Linux::IOLink::get().motors_link();
 #else
     const enum ap_motors_link link = AP_MOTORS_NO_IO_PROCESSOR;
 #endif
-    _sender = ap_motors_sender(&_motors, link, now_us);
+    const uint32_t now_ms = AP_HAL::millis();
+    _sender = ap_motors_sender(&_motors, link, now_ms);
     if (_sender != AP_MOTORS_WE_SEND) {
         return;
     }
-    vesc_frame frame;
-    for (uint8_t i=0; ap_motors_frame(&_motors, i, now_us, &frame); i++) {
+    ap_vesc_frame frame;
+    for (uint8_t i=0; ap_motors_frame(&_motors, i, now_ms, &frame); i++) {
         send(frame);
     }
 }
 
-bool AP_VESCCAN_Driver::send(const vesc_frame &frame)
+bool AP_VESCCAN_Driver::send(const ap_vesc_frame &frame)
 {
     AP_HAL::CANFrame out(frame.eid | AP_HAL::CANFrame::FlagEFF, frame.data, frame.len);
     // an old command is dangerous, so it does not wait for the bus
@@ -317,34 +532,28 @@ void AP_VESCCAN_Driver::handle_frame(AP_HAL::CANFrame &frame)
         return;
     }
     const uint32_t eid = frame.id & AP_HAL::CANFrame::MaskExtID;
-    ap_motors_on_frame(&_motors, eid, AP_HAL::micros64());
+    const uint32_t now_ms = AP_HAL::millis();
+    ap_motors_on_frame(&_motors, eid, now_ms);
     {
         WITH_SEMAPHORE(_sem);
-        if (!vesc_bus_receive(&_bus, eid, frame.data, frame.dlc, AP_HAL::millis())) {
+        if (!ap_vesc_receive(&_vesc, eid, frame.data, frame.dlc, now_ms)) {
             return;
         }
     }
-    const uint8_t id = eid & 0xFF;
-    const uint8_t command = (eid >> 8) & 0xFF;
-    for (uint8_t i=0; i<_front.num_motors(); i++) {
-        if (_front.motor_id(i) != id) {
-            continue;
-        }
-        if (command == VESC_STATUS && (_heard & (1U << i)) == 0) {
-            _heard |= 1U << i;
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "VESC: motor %u (ID %u) found", unsigned(i + 1), unsigned(id));
-        }
 #if HAL_WITH_ESC_TELEM
-        update_telemetry(i, command);
-#endif
+    for (uint8_t i=0; i<_front.num_motors(); i++) {
+        if (_front.motor_id(i) == (eid & 0xFF)) {
+            update_telemetry(i, (eid >> 8) & 0xFF);
+        }
     }
+#endif
 }
 
 #if HAL_WITH_ESC_TELEM
 void AP_VESCCAN_Driver::update_telemetry(uint8_t n, uint8_t command)
 {
-    vesc_motor m;
-    if (!motor(_front.motor_id(n), m)) {
+    ap_vesc_motor m;
+    if (!motor(n, m)) {
         return;
     }
     const uint8_t channel = _front.motor_channel(n);
@@ -353,12 +562,18 @@ void AP_VESCCAN_Driver::update_telemetry(uint8_t n, uint8_t command)
     case VESC_STATUS:
         update_rpm(channel, float(m.erpm) / _front.pole_pairs());
         break;
-    case VESC_STATUS_4:
+    case VESC_STATUS_4: {
         t.temperature_cdeg = m.temp_fet * 100;
         t.motor_temp_cdeg = m.temp_motor * 100;
         t.current = m.current_in;
-        update_telem_data(channel, t, TelemetryType::TEMPERATURE | TelemetryType::MOTOR_TEMPERATURE | TelemetryType::CURRENT);
+        uint16_t types = TelemetryType::TEMPERATURE | TelemetryType::MOTOR_TEMPERATURE | TelemetryType::CURRENT;
+#if AP_EXTENDED_ESC_TELEM_ENABLED
+        t.flags = m.fault;
+        types |= TelemetryType::FLAGS;
+#endif
+        update_telem_data(channel, t, types);
         break;
+    }
     case VESC_STATUS_5:
         t.voltage = m.v_in;
         update_telem_data(channel, t, TelemetryType::VOLTAGE);
@@ -367,82 +582,55 @@ void AP_VESCCAN_Driver::update_telemetry(uint8_t n, uint8_t command)
 }
 #endif  // HAL_WITH_ESC_TELEM
 
-bool AP_VESCCAN_Driver::motor(uint8_t id, vesc_motor &m)
+void AP_VESCCAN_Driver::tick(const ap_vesc_limits &limits)
 {
     WITH_SEMAPHORE(_sem);
-    return vesc_bus_motor(&_bus, id, AP_HAL::millis(), &m);
+    ap_vesc_tick(&_vesc, &limits, AP_HAL::millis());
 }
 
-bool AP_VESCCAN_Driver::pack(uint8_t id, vesc_pack &p)
+bool AP_VESCCAN_Driver::next_event(ap_vesc_event &event)
 {
     WITH_SEMAPHORE(_sem);
-    for (uint8_t i=0; vesc_bus_pack(&_bus, i, AP_HAL::millis(), &p); i++) {
-        if (p.id == id) {
-            return true;
-        }
-    }
-    return false;
+    return ap_vesc_next_event(&_vesc, &event);
 }
 
-bool AP_VESCCAN_Driver::total(vesc_total &t)
+enum ap_vesc_alarm AP_VESCCAN_Driver::take_alarm()
 {
     WITH_SEMAPHORE(_sem);
-    return vesc_bus_total(&_bus, AP_HAL::millis(), &t);
+    return ap_vesc_alarm(ap_vesc_take_alarm(&_vesc));
 }
 
-bool AP_VESCCAN_Driver::release_active()
+bool AP_VESCCAN_Driver::motor(uint8_t n, ap_vesc_motor &m)
 {
     WITH_SEMAPHORE(_sem);
-    const uint8_t step = vesc_bus_release_step(&_bus);
-    return step == VESC_RELEASE_LEAVING || step == VESC_RELEASE_OPENING;
+    return ap_vesc_get_motor(&_vesc, n, AP_HAL::millis(), &m);
+}
+
+bool AP_VESCCAN_Driver::pack(uint8_t slot, ap_vesc_pack &p)
+{
+    WITH_SEMAPHORE(_sem);
+    return ap_vesc_get_pack(&_vesc, slot, AP_HAL::millis(), &p);
+}
+
+bool AP_VESCCAN_Driver::total(ap_vesc_total &t)
+{
+    WITH_SEMAPHORE(_sem);
+    return ap_vesc_get_total(&_vesc, AP_HAL::millis(), &t);
+}
+
+bool AP_VESCCAN_Driver::may_arm(const ap_vesc_limits &limits, ap_vesc_check &check)
+{
+    WITH_SEMAPHORE(_sem);
+    return ap_vesc_may_arm(&_vesc, &limits, AP_HAL::millis(), &check);
 }
 
 /*
-  the pack opens its switch only after a second frame. poll_release() sends it
+  the pack opens its switch only after a second frame. The thread sends both
  */
-bool AP_VESCCAN_Driver::release_pack(uint8_t id)
+enum ap_vesc_answer AP_VESCCAN_Driver::release_pack(uint8_t &id)
 {
-    vesc_frame frame;
-    {
-        WITH_SEMAPHORE(_sem);
-        if (!vesc_bus_release_request(&_bus, id, AP_HAL::millis(), &frame)) {
-            return false;
-        }
-        _release_id = id;
-    }
-    send(frame);
-    return true;
-}
-
-void AP_VESCCAN_Driver::poll_release()
-{
-    vesc_frame frame;
-    bool have_frame;
-    uint8_t id, step, last_step;
-    {
-        WITH_SEMAPHORE(_sem);
-        have_frame = vesc_bus_release_poll(&_bus, AP_HAL::millis(), &frame);
-        id = _release_id;
-        last_step = _release_step;
-        step = _release_step = vesc_bus_release_step(&_bus);
-    }
-    if (have_frame) {
-        send(frame);
-    }
-    if (step == last_step) {
-        return;
-    }
-    switch (step) {
-    case VESC_RELEASE_LEAVING:
-        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Pack %u: leaves the bus", unsigned(id));
-        break;
-    case VESC_RELEASE_DONE:
-        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Pack %u: released, remove it", unsigned(id));
-        break;
-    case VESC_RELEASE_FAILED:
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: release failed", unsigned(id));
-        break;
-    }
+    WITH_SEMAPHORE(_sem);
+    return ap_vesc_answer(ap_vesc_release(&_vesc, &id, AP_HAL::millis()));
 }
 
 AP_VESCCAN *AP_VESCCAN::_singleton;

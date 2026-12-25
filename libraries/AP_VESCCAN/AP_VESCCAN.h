@@ -23,7 +23,7 @@
 
 #include <AP_CANManager/AP_CANSensor.h>
 #include <AP_ESC_Telem/AP_ESC_Telem_Backend.h>
-#include <AP_Rust/ap-linux-rust/ap_linux_rust.h>
+#include <AP_Rust/vesc-core-c/ap_vesc.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Param/AP_Param.h>
 #include <atomic>
@@ -46,22 +46,26 @@ public:
     // called by the main loop. One throttle from -1 to 1 for each motor
     void set_throttle(const float *values, uint8_t count, bool armed);
 
-    bool motor(uint8_t id, vesc_motor &m);
-    bool pack(uint8_t id, vesc_pack &p);
-    bool total(vesc_total &t);
+    // called by the main loop at 10Hz. Then take all events
+    void tick(const ap_vesc_limits &limits);
+    bool next_event(ap_vesc_event &event);
+    enum ap_vesc_alarm take_alarm();
 
-    // false when the pack must stay on the bus
-    bool release_pack(uint8_t id);
-    bool release_active();
+    bool motor(uint8_t n, ap_vesc_motor &m);
+    bool pack(uint8_t slot, ap_vesc_pack &p);
+    bool total(ap_vesc_total &t);
+    bool may_arm(const ap_vesc_limits &limits, ap_vesc_check &check);
+
+    // id 0 is the pack with the lowest charge. Writes the ID of the pack
+    enum ap_vesc_answer release_pack(uint8_t &id);
 
     enum ap_motors_who sender() const { return ap_motors_who(_sender.load()); }
 
 private:
     void handle_frame(AP_HAL::CANFrame &frame) override;
     void loop();
-    void send_motors(uint64_t now_us);
-    void poll_release();
-    bool send(const vesc_frame &frame);
+    void send_motors();
+    bool send(const ap_vesc_frame &frame);
 #if HAL_WITH_ESC_TELEM
     void update_telemetry(uint8_t n, uint8_t command);
 #endif
@@ -69,12 +73,9 @@ private:
     const AP_VESCCAN &_front;
     ap_motors _motors;
     std::atomic<uint8_t> _sender;
-    uint16_t _heard;                // motors that sent a status frame
 
-    HAL_Semaphore _sem;             // for the values below
-    vesc_bus _bus;
-    uint8_t _release_id;
-    uint8_t _release_step;
+    HAL_Semaphore _sem;             // for _vesc
+    ap_vesc _vesc;
 };
 
 class AP_VESCCAN {
@@ -104,12 +105,32 @@ public:
     uint8_t command_mode() const { return _mode; }
     float command_scale() const { return _scale; }
 
-    // battery packs. id is the CAN ID
-    bool pack(uint8_t id, vesc_pack &p) const { auto *d = _driver.load(); return d != nullptr && d->pack(id, p); }
-    bool total(vesc_total &t) const { auto *d = _driver.load(); return d != nullptr && d->total(t); }
+    // called by the main loop at 10Hz: messages, limits and the log
+    void update_10Hz();
 
-    // switch off a pack so that a person can remove it
-    bool release_pack(uint8_t id);
+    // sum over the battery packs that carry the bus
+    bool total(ap_vesc_total &t) const { auto *d = _driver.load(); return d != nullptr && d->total(t); }
+
+    // battery slots: the next pack that comes gets the first free one. Give
+    // the instance of the battery monitor, get the slot or NO_SLOT
+    static const uint8_t NO_SLOT = 255;
+    uint8_t add_slot(uint8_t instance);
+    bool pack(uint8_t slot, ap_vesc_pack &p) const { auto *d = _driver.load(); return d != nullptr && d->pack(slot, p); }
+
+    // reason for a failsafe of the vehicle, each one comes one time. For the
+    // battery monitor that has the sum
+    void set_have_total() { _have_total = true; }
+    enum ap_vesc_alarm take_alarm() { auto *d = _driver.load(); return d != nullptr ? d->take_alarm() : AP_VESC_NO_ALARM; }
+
+    // switch off a pack so that a person can remove it. target is 0 for the
+    // pack with the lowest charge, the number of a battery (from 2), or the
+    // CAN ID of a pack (from 100)
+    bool release_pack(uint8_t target);
+
+    // param2 of MAV_CMD_USER_1, against a mistake
+    static const uint16_t RELEASE_CODE = 0x52AD;
+    // param1 and param2 are possible values for release_pack(). Gives the number of the wrong one, or 0
+    static uint8_t check_release_params(float param1, float param2);
 
 private:
     static AP_VESCCAN *_singleton;
@@ -119,6 +140,12 @@ private:
     };
 
     float throttle(uint8_t channel) const;
+    ap_vesc_limits limits() const;
+    void show_event(const ap_vesc_event &event) const;
+    void battery_name(uint8_t slot, char *buf, uint8_t len) const;
+#if HAL_LOGGING_ENABLED
+    void write_log();
+#endif
 
     AP_Int32 _motor_mask;
     AP_Int16 _id;
@@ -128,11 +155,17 @@ private:
     AP_Int8 _poles;
     AP_Int32 _reversible_mask;
     AP_Int8 _options;
+    AP_Int8 _min_packs;
+    AP_Float _low_power;
 
     static const uint8_t MAX_MOTORS = 12;
     uint8_t _num_motors;
     uint8_t _first_id;
     uint8_t _channel[MAX_MOTORS];
+    static const uint8_t MAX_SLOTS = 8;
+    uint8_t _num_slots;
+    uint8_t _slot_instance[MAX_SLOTS];  // battery monitor of each slot
+    bool _have_total;
     // the failsafe of the vehicle calls update() from the timer thread, so the
     // other variables are ready before this pointer
     std::atomic<AP_VESCCAN_Driver *> _driver;
