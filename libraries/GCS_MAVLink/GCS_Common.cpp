@@ -1201,7 +1201,7 @@ ap_message GCS_MAVLINK::mavlink_id_to_ap_message_id(const uint32_t mavlink_id) c
 #if HAL_GENERATOR_ENABLED
         { MAVLINK_MSG_ID_GENERATOR_STATUS,      MSG_GENERATOR_STATUS},
 #endif
-#if AP_WINCH_ENABLED
+#if AP_WINCH_ENABLED || AP_VESCCAN_ENABLED
         { MAVLINK_MSG_ID_WINCH_STATUS,          MSG_WINCH_STATUS},
 #endif
 #if HAL_WITH_ESC_TELEM
@@ -5141,6 +5141,19 @@ MAV_RESULT GCS_MAVLINK::handle_command_release_pack(const mavlink_command_int_t 
     }
     return vesccan->release_pack(packet.param1) ? MAV_RESULT_ACCEPTED : MAV_RESULT_FAILED;
 }
+
+/*
+  the winch on the VESC bus. param1 is the number of the winch, there is only
+  one. param2 is the action, param3 the length in m and param4 the rate in m/s
+ */
+MAV_RESULT GCS_MAVLINK::handle_command_do_winch(const mavlink_command_int_t &packet)
+{
+    auto *vesccan = AP::vesccan();
+    if (vesccan == nullptr || vesccan->winch_id() == 0) {
+        return MAV_RESULT_UNSUPPORTED;
+    }
+    return vesccan->winch_command(packet.param2, packet.param3, packet.param4) ? MAV_RESULT_ACCEPTED : MAV_RESULT_FAILED;
+}
 #endif
 
 #if AP_MAVLINK_MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES_ENABLED
@@ -5818,6 +5831,8 @@ MAV_RESULT GCS_MAVLINK::handle_command_int_packet(const mavlink_command_int_t &p
 #if AP_VESCCAN_ENABLED
     case MAV_CMD_USER_1:
         return handle_command_release_pack(packet);
+    case MAV_CMD_DO_WINCH:
+        return handle_command_do_winch(packet);
 #endif
 
 #if AP_MAVLINKCAN_ENABLED
@@ -6568,6 +6583,18 @@ void GCS_MAVLINK::send_generator_status() const
 }
 #endif
 
+#if AP_WINCH_ENABLED || AP_VESCCAN_ENABLED
+void GCS_MAVLINK::send_winch_status() const
+{
+#if AP_VESCCAN_ENABLED
+    const AP_VESCCAN *vesccan = AP::vesccan();
+    if (vesccan != nullptr) {
+        vesccan->send_winch_status(*this);
+    }
+#endif
+}
+#endif
+
 #if HAL_ADSB_ENABLED
 void GCS_MAVLINK::send_uavionix_adsb_out_status() const
 {
@@ -7151,7 +7178,7 @@ bool GCS_MAVLINK::try_send_message(const enum ap_message id)
     }
 #endif
 
-#if AP_WINCH_ENABLED
+#if AP_WINCH_ENABLED || AP_VESCCAN_ENABLED
     case MSG_WINCH_STATUS:
         CHECK_PAYLOAD_SIZE(WINCH_STATUS);
         send_winch_status();
