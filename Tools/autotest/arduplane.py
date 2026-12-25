@@ -17537,6 +17537,18 @@ return update, 200
         for id in 100, 107:
             bus.command("set", id, "max", 89)
 
+        self.start_subtest("A pack with a fault")
+        self.context_clear_collection('STATUSTEXT')
+        self.change_mode('LOITER')
+        bus.command("set", 100, "fault", 1)
+        text("Pack 100: fault")
+        self.wait_mode('RTL')
+        self.assert_battery(2, 100, charge_state=UNHEALTHY)
+        bus.command("set", 100, "fault", 0)
+        self.assert_battery(2, 100, charge_state=OK)
+        if any("lost" in m.text for m in self.context_collection('STATUSTEXT')):
+            raise NotAchievedException("A pack with a fault is not a lost pack")
+
         self.start_subtest("Low charge")
         self.change_mode('LOITER')
         for id in 100, 107:

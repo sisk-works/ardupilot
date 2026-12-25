@@ -72,6 +72,9 @@ class Pack:
         self.age_ms += 1
         if self.fault:
             self.state = FAULT
+        elif self.state == FAULT:
+            self.state = CHECK
+            self.age_ms = 0
         elif self.state == CHECK and self.age_ms > 200:
             self.state = MATCH
         elif self.state == MATCH and self.age_ms > 600:
