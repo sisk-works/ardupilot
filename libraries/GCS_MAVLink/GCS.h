@@ -904,7 +904,14 @@ private:
     // each of the GCS_MAVLINK backends
     uint32_t _sysid_gcs_last_seen_time_ms;
 
+    // the operator knows that this link lost its ground station
+    bool gcs_lost_shown;
+
     void service_statustext(void);
+
+    bool companion_check(uint8_t framing_status, const mavlink_message_t &msg);
+    // last message to the operator about a refused packet
+    uint32_t companion_refused_ms;
 
     MAV_RESULT handle_servorelay_message(const mavlink_command_int_t &packet);
     bool send_relay_status() const;
@@ -1350,6 +1357,7 @@ public:
 
     // update uart pass-thru
     void update_passthru();
+    void check_gcs_links();
 
     void get_sensor_status_flags(uint32_t &present, uint32_t &enabled, uint32_t &health);
     virtual bool vehicle_initialised() const { return true; }

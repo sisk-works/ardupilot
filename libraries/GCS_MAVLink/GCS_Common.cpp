@@ -2831,8 +2831,38 @@ void GCS::update_receive(void)
     for (uint8_t i=0; i<num_gcs(); i++) {
         chan(i)->update_receive();
     }
+    check_gcs_links();
     // also update UART pass-thru, if enabled
     update_passthru();
+}
+
+/*
+  tell the operator when a link loses its ground station, and when it is
+  back. This needs another link with a ground station, and changes no failsafe
+ */
+void GCS::check_gcs_links()
+{
+    const uint32_t now_ms = AP_HAL::millis();
+    const auto lost = [now_ms](const GCS_MAVLINK &link) {
+        return now_ms - link._sysid_gcs_last_seen_time_ms > 5000;
+    };
+    bool one_works = false;
+    for (uint8_t i=0; i<num_gcs(); i++) {
+        one_works |= chan(i)->_sysid_gcs_last_seen_time_ms != 0 && !lost(*chan(i));
+    }
+    for (uint8_t i=0; i<num_gcs(); i++) {
+        GCS_MAVLINK &link = *chan(i);
+        if (!one_works || link._sysid_gcs_last_seen_time_ms == 0 || lost(link) == link.gcs_lost_shown) {
+            continue;
+        }
+        link.gcs_lost_shown = lost(link);
+        const unsigned number = link.get_chan() - MAVLINK_COMM_0 + 1;
+        if (link.gcs_lost_shown) {
+            GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "MAV%u: ground station lost", number);
+        } else {
+            GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "MAV%u: ground station is back", number);
+        }
+    }
 }
 
 void GCS::send_mission_item_reached_message(uint16_t mission_index)
