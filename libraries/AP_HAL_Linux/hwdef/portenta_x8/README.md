@@ -60,12 +60,12 @@ internal memory and the logs on the SD card.
 
 The build needs cargo and the target `aarch64-unknown-linux-gnu`
 (`rustup target add aarch64-unknown-linux-gnu`). It uses no network. The Rust
-code is in `libraries/AP_HAL_Linux/rust`: `no_std`, no heap, no panic path with
+code is in `libraries/AP_Rust`: `no_std`, no heap, no panic path with
 an unwind. Other Linux boards get the same code with
 `./waf configure --board NAME --enable-linux-rust`. Without this option nothing
 of it is in the program.
 
-`rust/copy-crates.py --verify` checks that the crates with a home in other
+`libraries/AP_Rust/copy-crates.py --verify` checks that the crates with a home in other
 repositories are not changed here.
 
 ## Real time
@@ -158,12 +158,12 @@ result.
 
     ./waf configure --board portenta_x8 --toolchain native
     ./waf --targets bin/arduplane,tests/test_rust,examples/RTBench
-    (cd libraries/AP_HAL_Linux/rust && cargo test)
+    (cd libraries/AP_Rust && cargo test)
 
 - `tests/test_rust`: C interface, link frames, VESC frames, battery packs.
 - `examples/RTBench`: locks, waits, periodic threads, CAN and SPI of the HAL.
   Run it as root on the board.
-- `rust/fake-hw` is a library for `LD_PRELOAD` that has the sensors and the CAN
+- `libraries/AP_Rust/fake-hw` is a library for `LD_PRELOAD` that has the sensors and the CAN
   interfaces of the board, so that the program runs on a PC. `FAKE_HW_IO` is the
   socket of an IO processor emulator (96 bytes in, 96 bytes out), `FAKE_HW_CAN`
   a folder for the CAN buses.

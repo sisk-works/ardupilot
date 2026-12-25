@@ -12,7 +12,7 @@
 #include <AP_HAL/SPIDevice.h>
 #include <AP_Math/AP_Math.h>
 
-#include "rust/ap-linux-rust/ap_linux_rust.h"
+#include <AP_Rust/ap-linux-rust/ap_linux_rust.h>
 #include "Thread.h"
 
 namespace Linux {
@@ -24,7 +24,7 @@ namespace Linux {
 
   A thread exchanges one frame of 96 bytes with it each millisecond. All other
   threads read and write atomic values, so nobody waits for the link. The logic
-  is in rust/flight-core.
+  is in AP_Rust/flight-core.
  */
 class IOLink {
 public:
@@ -51,7 +51,7 @@ public:
     // off: the outputs are permitted
     void set_safety(bool off) { ap_link_set_safety(&link, off); }
 
-    // values of the backup control, see rust/io-link/src/params.rs
+    // values of the backup control, see AP_Rust/io-link/src/params.rs
     bool set_param(uint8_t index, float value) { return ap_link_param_set(&link, index, value); }
     void commit_params() { ap_link_param_commit(&link); }
     void set_attitude(const Quaternion &q);

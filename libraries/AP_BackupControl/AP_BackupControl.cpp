@@ -38,7 +38,7 @@ extern const AP_HAL::HAL &hal;
 #define BACKUP_HAVE_AFS (AP_ADVANCEDFAILSAFE_ENABLED && \
                          (APM_BUILD_TYPE(APM_BUILD_ArduPlane) || APM_BUILD_COPTER_OR_HELI || APM_BUILD_TYPE(APM_BUILD_Rover)))
 
-// index of each setting, see AP_HAL_Linux/rust/io-link/src/params.rs
+// index of each setting, see AP_Rust/io-link/src/params.rs
 enum Setting : uint8_t {
     IMU_ROLL = 1,
     IMU_PITCH = 2,

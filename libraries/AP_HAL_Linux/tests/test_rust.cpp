@@ -1,6 +1,6 @@
 /*
   C interface of the Rust code: frames, limits and wrong input. The Rust crates
-  have their own tests, run "cargo test" in libraries/AP_HAL_Linux/rust
+  have their own tests, run "cargo test" in libraries/AP_Rust
  */
 #include <AP_gtest.h>
 
@@ -10,12 +10,12 @@ const AP_HAL::HAL &hal = AP_HAL::get_HAL();
 
 #if AP_LINUX_RUST_ENABLED
 
-#include <AP_HAL_Linux/rust/ap-linux-rust/ap_linux_rust.h>
+#include <AP_Rust/ap-linux-rust/ap_linux_rust.h>
 #include <random>
 #include <thread>
 #include <vector>
 
-// a frame of the IO processor, "level_flight" of rust/io-link/vectors/from_io.csv
+// a frame of the IO processor, "level_flight" of AP_Rust/io-link/vectors/from_io.csv
 static const char *LEVEL_FLIGHT =
     "5a01e110d204350003ff00000000dc05dc05b004dc05dc03dc03dc03dc03dc03dc03dc03dc03dc03dc03dc03dc03622d"
     "e015c012e614701715cd5b07fbff0300000000000c0000f8a0e6c547d00980ee36000000000000000000000092632efa";

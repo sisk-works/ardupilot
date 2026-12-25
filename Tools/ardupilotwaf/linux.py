@@ -38,7 +38,7 @@ def linux_firmware(self):
 @feature('linux_ap_program')
 @after_method('apply_link')
 def linux_link_rust(self):
-    '''link the object file of libraries/AP_HAL_Linux/rust'''
+    '''link the object file of libraries/AP_Rust'''
     if self.env.AP_LINUX_RUST:
         self.link_task.set_inputs(self.bld.bldnode.find_or_declare('rust/ap_linux_rust.o'))
 
@@ -90,10 +90,10 @@ def configure_rust(cfg):
 
 
 def build(bld):
-    '''build libraries/AP_HAL_Linux/rust'''
+    '''build libraries/AP_Rust'''
     if not bld.env.AP_LINUX_RUST:
         return
-    workspace = bld.srcnode.find_dir('libraries/AP_HAL_Linux/rust')
+    workspace = bld.srcnode.find_dir('libraries/AP_Rust')
     target_dir = bld.bldnode.make_node('rust').abspath()
     lib = os.path.join(target_dir, bld.env.AP_LINUX_RUST_LIB)
     cmd = bld.env.CARGO + [

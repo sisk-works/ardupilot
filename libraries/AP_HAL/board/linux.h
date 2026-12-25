@@ -153,7 +153,7 @@
 #define HAL_LINUX_SERIALLED_ENABLED 0
 #endif
 
-// Rust code of the Linux HAL, see libraries/AP_HAL_Linux/rust. This is set by
+// Rust code of the Linux HAL, see libraries/AP_Rust. This is set by
 // the build system with --enable-linux-rust or "env AP_LINUX_RUST 1" in hwdef.dat
 #ifndef AP_LINUX_RUST_ENABLED
 #define AP_LINUX_RUST_ENABLED 0

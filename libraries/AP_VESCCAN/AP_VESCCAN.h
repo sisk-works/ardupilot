@@ -23,7 +23,7 @@
 
 #include <AP_CANManager/AP_CANSensor.h>
 #include <AP_ESC_Telem/AP_ESC_Telem_Backend.h>
-#include <AP_HAL_Linux/rust/ap-linux-rust/ap_linux_rust.h>
+#include <AP_Rust/ap-linux-rust/ap_linux_rust.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Param/AP_Param.h>
 #include <atomic>

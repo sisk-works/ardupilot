@@ -3,7 +3,7 @@
 
 env TOOLCHAIN aarch64-linux-gnu
 
-# static library of libraries/AP_HAL_Linux/rust
+# static library of libraries/AP_Rust
 env AP_LINUX_RUST 1
 
 # SPI. spidev0 is ECSPI1, spidev1 is ECSPI2

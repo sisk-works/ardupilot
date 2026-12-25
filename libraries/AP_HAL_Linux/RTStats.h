@@ -9,7 +9,7 @@
 #include <AP_HAL/AP_HAL.h>
 #include <AP_Common/ExpandingString.h>
 
-#include "rust/ap-linux-rust/ap_linux_rust.h"
+#include <AP_Rust/ap-linux-rust/ap_linux_rust.h>
 #include "Semaphores.h"
 
 namespace Linux {
