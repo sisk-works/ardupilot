@@ -1,0 +1,106 @@
+#NOTE: Electric fixed wing with two VESC motor controllers and battery packs that are swapped in flight
+# Autopilot Pixhawk 6C, firmware with libraries/AP_VESCCAN (see the README there). For ArduPlane.
+# EST = estimate. Measure or tune it on the aircraft. Not here: trims and directions of the servos, tuning,
+# position of the antennas, calibrations.
+
+# CAN 1: VESC motor controllers and battery packs
+CAN_P1_DRIVER,1             # CAN port 1 has its own driver, because VESC frames and DroneCAN can not share a bus
+CAN_P1_BITRATE,500000       # bit rate of the VESCs and the packs
+CAN_D1_PROTOCOL,15          # 15 is VESC
+
+# CAN 2: DroneCAN with servos, GNSS receiver with compass, airspeed sensor
+CAN_P2_DRIVER,2             # CAN port 2 has the second driver
+CAN_P2_BITRATE,1000000      # DroneCAN standard
+CAN_D2_PROTOCOL,1           # 1 is DroneCAN
+CAN_D2_UC_SRV_BM,248        # outputs 4 to 8 go to DroneCAN actuators 4 to 8, each servo has the number of its output
+CAN_D2_UC_SRV_RT,50         # Hz, enough for the servos, 5 servos use 3 % of the bus
+
+# surfaces: half on PWM, half on CAN 2, so the aircraft can land without one of them
+SERVO1_FUNCTION,4           # aileron left, PWM
+SERVO2_FUNCTION,19          # elevator left, PWM
+SERVO3_FUNCTION,21          # rudder, PWM
+SERVO4_FUNCTION,4           # aileron right, CAN 2
+SERVO5_FUNCTION,19          # elevator right, CAN 2
+SERVO6_FUNCTION,3           # flap left, automatic, CAN 2. Both flaps are on one bus, so they always have the same angle
+SERVO7_FUNCTION,3           # flap right, automatic, CAN 2
+SERVO8_FUNCTION,0           # spare servo, CAN 2
+
+# motors: outputs 9 and 10 are the VESCs with the CAN IDs 1 and 2
+SERVO9_FUNCTION,70          # throttle, the same for both motors. Use 73 and 74 for yaw by different thrust
+SERVO10_FUNCTION,70         # throttle
+VESC_BM,768                 # outputs 9 and 10
+VESC_ID,1                   # CAN ID of the first motor, the next one has ID 2
+VESC_MODE,0                 # duty cycle: no limit in the autopilot, the VESC has the limits of current
+VESC_RATE,100               # Hz, 2 motors use 5 % of the bus
+VESC_POLES,14               # EST, magnet poles of the motor, for the speed in the telemetry
+
+# battery packs. No parameter has the ID of a pack
+BATT_MONITOR,33             # battery 1 is the total of all packs, it has the failsafes
+BATT2_MONITOR,34            # one pack, the first free one. Three bays need three of these
+BATT3_MONITOR,34            # one pack
+BATT4_MONITOR,34            # one pack
+BATT_CAPACITY,10000         # the packs report charge in percent, so 100 mAh are 1 %. Not the real capacity
+BATT2_CAPACITY,10000        # the same
+BATT3_CAPACITY,10000        # the same
+BATT4_CAPACITY,10000        # the same
+BATT_LOW_MAH,3000           # EST, 30 % in the total: a swap is still possible or the aircraft lands
+BATT_CRT_MAH,1500           # EST, 15 % in the total: land now
+BATT_LOW_VOLT,50            # V, the bus stays above 52 V, and the VESCs reduce the current from 50 V
+BATT_LOW_TIMER,10           # s, a load step makes a short dip to 49 V
+BATT_FS_LOW_ACT,1           # return and land: low charge, low power, a pack lost, a pack with a fault
+BATT_FS_CRT_ACT,2           # go to the landing sequence: critical charge, or no pack carries the bus
+VESC_PACKS,2                # two packs must carry the bus before takeoff, then one can fail
+VESC_PWR_LOW,1500           # W, EST, more than cruise needs and less than one pack gives, so a swap is no failsafe
+VESC_OPTIONS,1              # permits a pack release in flight. It is still refused when no other pack carries the bus
+
+# no analog power monitor: the values above replace the default of the board (4, analog)
+
+# TELEM1: mLRS receiver, MAVLink and RC on one port (this port is MAV2, USB is MAV1)
+SERIAL1_PROTOCOL,2          # MAVLink 2, RADIO_RC_CHANNELS needs it
+SERIAL1_BAUD,57             # 57600, default of the receiver and faster than the radio link
+BRD_SER1_RTSCTS,0           # three wires only. The radio does the flow control with txbuf in RADIO_STATUS
+RC_PROTOCOLS,65536          # RC only from RADIO_RC_CHANNELS
+RSSI_TYPE,5                 # signal strength from RADIO_STATUS
+MAV2_OPTIONS,4              # the rates below stay, a ground station can not change them
+MAV2_EXTRA1,4               # Hz, attitude and ESC telemetry
+MAV2_EXTRA2,4               # Hz, airspeed and height
+MAV2_EXTRA3,2               # Hz, BATTERY_STATUS, one battery each time
+MAV2_EXT_STAT,2             # Hz, status, GNSS, mission item
+MAV2_POSITION,2             # Hz, position
+MAV2_RC_CHAN,1              # Hz, servo outputs and RC
+MAV2_RAW_SENS,0             # not over the slow link
+MAV2_RAW_CTRL,0             # not over the slow link
+
+# TELEM2: WiFi module
+SERIAL2_PROTOCOL,2          # MAVLink 2
+SERIAL2_BAUD,115            # 115200, setting of the module
+BRD_SER2_RTSCTS,1           # RTS and CTS are connected
+
+# TELEM3: companion computer. It must not have the system ID of the ground station (MAV_GCS_SYSID)
+SERIAL5_PROTOCOL,2          # MAVLink 2
+SERIAL5_BAUD,921            # 921600, this port has no flow control
+
+# GNSS receivers on two different ways, and airspeed
+GPS1_TYPE,9                 # DroneCAN, CAN 2
+GPS2_TYPE,25                # Unicore UM982 on port GPS1. For heading: GPS2_MB_OFS_X, Y, Z, then EK3_SRC1_YAW 3
+SERIAL3_PROTOCOL,5          # GPS
+SERIAL3_BAUD,230            # 230400
+GPS_AUTO_SWITCH,1           # use the better one
+ARSPD_TYPE,8                # DroneCAN, CAN 2
+ARSPD_USE,1                 # airspeed controls the throttle
+
+# speeds
+AIRSPEED_MIN,17             # m/s, EST, a little below the 18 m/s of a battery pickup. Must be 20 % above the stall
+AIRSPEED_CRUISE,25          # m/s, cruise
+AIRSPEED_MAX,32             # m/s, EST. The default is below the cruise speed
+
+# loss of links: only when the ground station is silent on all links for 30 s
+FS_GCS_ENABL,1              # heartbeat of the ground station, from any link
+FS_LONG_TIMEOUT,30          # s
+FS_LONG_ACTN,1              # return, also from AUTO and GUIDED
+RTL_AUTOLAND,2              # the return goes to the landing sequence (DO_LAND_START) of the mission
+ARMING_MIS_ITEMS,4          # no takeoff without DO_LAND_START in the mission
+THR_FAILSAFE,2              # RC is optional: ignore the sticks when RC is lost, no other action. A pilot on RC needs 1
+FS_SHORT_ACTN,3             # no action when one link is lost
+RC_OVERRIDE_TIME,1          # s, sticks of a ground station (MAVLink override) end 1 s after the last message
+RC_FS_TIMEOUT,1             # s, then RC is lost
