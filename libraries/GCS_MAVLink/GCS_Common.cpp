@@ -415,7 +415,7 @@ void GCS_MAVLINK::send_battery_status(const uint8_t instance) const
 
     mavlink_msg_battery_status_send(chan,
                                     instance, // id
-                                    MAV_BATTERY_FUNCTION_UNKNOWN, // function
+                                    battery.get_mavlink_function(instance), // function
                                     MAV_BATTERY_TYPE_UNKNOWN, // type
                                     got_temperature ? ((int16_t) (temp * 100)) : INT16_MAX, // temperature. INT16_MAX if unknown
                                     cell_mvolts, // cell voltages
@@ -5126,19 +5126,17 @@ MAV_RESULT GCS_MAVLINK::handle_command_battery_reset(const mavlink_command_int_t
 
 #if AP_VESCCAN_ENABLED
 /*
-  release a battery pack on the VESC bus. param1 is the CAN ID of the pack,
-  param2 is a code against a mistake
+  release a battery pack on the VESC bus. param1 is 0 for the pack with the
+  lowest charge, the number of a battery (from 2), or the CAN ID of a pack
+  (from 100). param2 is a code against a mistake
  */
 MAV_RESULT GCS_MAVLINK::handle_command_release_pack(const mavlink_command_int_t &packet)
 {
-    const float code = 0x52AD;
     auto *vesccan = AP::vesccan();
     if (vesccan == nullptr) {
         return MAV_RESULT_UNSUPPORTED;
     }
-    // not a number is also wrong
-    const bool id_ok = packet.param1 >= 0 && packet.param1 <= 253;
-    if (!id_ok || !is_equal(packet.param2, code)) {
+    if (AP_VESCCAN::check_release_params(packet.param1, packet.param2) != 0) {
         return MAV_RESULT_DENIED;
     }
     return vesccan->release_pack(packet.param1) ? MAV_RESULT_ACCEPTED : MAV_RESULT_FAILED;
