@@ -185,7 +185,8 @@ They need no VESC. `Tools/Frame_params/VESC-battery-swap-plane.param` has the va
   | `SET_MESSAGE_INTERVAL`, `GET_MESSAGE_INTERVAL`, `REQUEST_MESSAGE` | telemetry. `REQUEST_DATA_STREAM` is refused, because it changes parameters |
   | `SET_ATTITUDE_TARGET` | only roll |
   | `GUIDED_CHANGE_ALTITUDE`, `GUIDED_CHANGE_HEADING` | |
-  | `DO_SET_MODE` to AUTO | from GUIDED or AUTO |
+  | `GUIDED_CHANGE_SPEED` | airspeed from `AIRSPEED_MIN` to `AIRSPEED_MAX`, only in GUIDED |
+  | `DO_SET_MODE` to AUTO | from GUIDED or AUTO. From GUIDED it starts at `GUIDED_GA_TAG`, see below |
   | `DO_SET_MODE` to GUIDED | from AUTO or GUIDED. Not in a takeoff, a landing, a low go-around, a failsafe or a breach of the fence |
 
 - **Go-around from GUIDED:** set `GUIDED_GA_TAG` to the number of a `JUMP_TAG` in the
@@ -194,6 +195,19 @@ They need no VESC. `Tools/Frame_params/VESC-battery-swap-plane.param` has the va
   or when it is lower than `GUIDED_GA_MIN`. Message: `Go-around: no roll request`. When the
   mission has no such tag it is an RTL. A person who flies low in GUIDED without roll
   requests also gets the go-around.
+
+  **The companion computer ends its approach** with a change to AUTO, after a pickup and for
+  a go-around. In flight this is the same go-around at any height, message
+  `Go-around: companion computer`. Without the tag it is also an RTL, and the command gets
+  `FAILED`: the mission would go on with the approach, low and with the loop behind the
+  aircraft. With `GUIDED_GA_TAG` 0 the mission goes on where it stopped. So it does for a
+  change to AUTO from all other ports.
+- **Speed in GUIDED:** each change of the mode clears the speed. GUIDED starts with
+  `AIRSPEED_CRUISE`, so the companion computer must ask for its speed each time, and again
+  until the answer is `ACCEPTED`. ArduPlane also accepts the speed while it does not use the
+  airspeed sensor, but then it does not hold it. AUTO also starts with `AIRSPEED_CRUISE`. A
+  `DO_CHANGE_SPEED` that the mission had before GUIDED does not come back: put one after the
+  tag when the mission needs another speed.
 
 ## Tests
 

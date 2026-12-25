@@ -756,6 +756,19 @@ MAV_RESULT GCS_MAVLINK_Plane::handle_command_int_packet(const mavlink_command_in
     case MAV_CMD_DO_CHANGE_SPEED:
         return handle_command_DO_CHANGE_SPEED(packet);
 
+#if AP_RANGEFINDER_ENABLED
+    case MAV_CMD_DO_SET_MODE:
+        // when a companion computer ends its approach, the mission must
+        // not go on with the waypoints of this approach
+        if (option_enabled(Option::COMPANION) &&
+            uint32_t(packet.param2) == uint32_t(Mode::Number::AUTO) &&
+            plane.mode_guided.can_go_around()) {
+            plane.mode_guided.go_around("companion computer");
+            return plane.control_mode == &plane.mode_auto ? MAV_RESULT_ACCEPTED : MAV_RESULT_FAILED;
+        }
+        return GCS_MAVLINK::handle_command_int_packet(packet, msg);
+#endif
+
 #if HAL_PARACHUTE_ENABLED
     case MAV_CMD_DO_PARACHUTE:
         return handle_MAV_CMD_DO_PARACHUTE(packet);
@@ -1002,7 +1015,7 @@ void GCS_MAVLINK_Plane::handle_message(const mavlink_message_t &msg)
 } // end handle mavlink
 
 /*
-  a companion computer can steer in GUIDED: roll, height and course
+  a companion computer can steer in GUIDED: roll, height, course and speed
  */
 bool GCS_MAVLINK_Plane::companion_may_send(const mavlink_message_t &msg) const
 {
@@ -1016,6 +1029,7 @@ bool GCS_MAVLINK_Plane::companion_may_send(const mavlink_message_t &msg) const
 bool GCS_MAVLINK_Plane::companion_may_command(uint16_t command, float param1, float param2) const
 {
     switch (command) {
+    case MAV_CMD_GUIDED_CHANGE_SPEED:
     case MAV_CMD_GUIDED_CHANGE_ALTITUDE:
     case MAV_CMD_GUIDED_CHANGE_HEADING:
         // these do nothing in other modes

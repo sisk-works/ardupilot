@@ -77,15 +77,16 @@ class Companion:
         '''m above home'''
         self.command(mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_ALTITUDE, z=height, as_int=True)
 
-    def command(self, command, p1=0, p2=0, z=0, as_int=False, source=1, target=1, want=mavutil.mavlink.MAV_RESULT_ACCEPTED):
+    def command(self, command, p1=0, p2=0, p3=0, z=0, as_int=False, source=1, target=1,
+                want=mavutil.mavlink.MAV_RESULT_ACCEPTED):
         '''send a command and check the answer'''
         self.received.clear()
         self.link.mav.srcSystem = source
         if as_int:
             frame = mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT
-            self.link.mav.command_int_send(target, 1, frame, command, 0, 0, p1, p2, 0, 0, 0, 0, z)
+            self.link.mav.command_int_send(target, 1, frame, command, 0, 0, p1, p2, p3, 0, 0, 0, z)
         else:
-            self.link.mav.command_long_send(target, 1, command, 0, p1, p2, 0, 0, 0, 0, z)
+            self.link.mav.command_long_send(target, 1, command, 0, p1, p2, p3, 0, 0, 0, z)
         self.link.mav.srcSystem = 1
         ack = self.wait('COMMAND_ACK', lambda m: m.command == command)
         if ack.result != want:
@@ -18035,7 +18036,6 @@ return update, 200
             (mav.MAV_CMD_DO_FLIGHTTERMINATION, 1, 0),
             (mav.MAV_CMD_DO_REPOSITION, -1, 1),
             (mav.MAV_CMD_DO_CHANGE_SPEED, 0, 30),
-            (mav.MAV_CMD_GUIDED_CHANGE_SPEED, 0, 30),
             (mav.MAV_CMD_NAV_TAKEOFF, 0, 0),
             (mav.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0),
             (mav.MAV_CMD_DO_LAND_START, 0, 0),
@@ -18052,7 +18052,25 @@ return update, 200
         for source in gcs, 7:
             # another system can not use the short list
             companion.command(mav.MAV_CMD_REQUEST_MESSAGE, mav.MAVLINK_MSG_ID_AUTOPILOT_VERSION, source=source, want=DENIED)
+            companion.command(mav.MAV_CMD_GUIDED_CHANGE_SPEED, 0, 20, source=source, want=DENIED)
         companion.command(mav.MAV_CMD_REQUEST_MESSAGE, mav.MAVLINK_MSG_ID_AUTOPILOT_VERSION, target=7, want=DENIED)
+
+        self.start_subtest("Speed: only in GUIDED and from AIRSPEED_MIN to AIRSPEED_MAX")
+        FAILED = mav.MAV_RESULT_FAILED
+        nan, inf = float("nan"), float("inf")
+        low, high = self.get_parameter("AIRSPEED_MIN"), self.get_parameter("AIRSPEED_MAX")
+        for as_int in False, True:
+            companion.command(mav.MAV_CMD_GUIDED_CHANGE_SPEED, 0, 20, as_int=as_int, want=FAILED)
+        self.change_mode('GUIDED')
+        for as_int in False, True:
+            companion.command(mav.MAV_CMD_GUIDED_CHANGE_SPEED, 1, 20, as_int=as_int, want=DENIED)      # ground speed
+            for speed in low - 0.1, high + 0.1, 0, -20, nan, inf, -inf:
+                companion.command(mav.MAV_CMD_GUIDED_CHANGE_SPEED, 0, speed, as_int=as_int, want=FAILED)
+            for acceleration in nan, inf, -inf:
+                companion.command(mav.MAV_CMD_GUIDED_CHANGE_SPEED, 0, 20, acceleration, as_int=as_int, want=FAILED)
+            for speed in low, high:
+                companion.command(mav.MAV_CMD_GUIDED_CHANGE_SPEED, 0, speed, as_int=as_int)
+        self.change_mode('MANUAL')
 
         self.start_subtest("Refused messages")
         key = [1] * 32
@@ -18130,12 +18148,15 @@ return update, 200
         '''low approach of a companion computer in GUIDED, and its go-around'''
         mav = mavutil.mavlink
         DENIED = mav.MAV_RESULT_DENIED
+        FAILED = mav.MAV_RESULT_FAILED
         AUTO, RTL, GUIDED = 10, 11, 15
         TAG = 100
         self.set_parameters({
             "MAV3_OPTIONS": 32,
             "GUIDED_GA_TAG": TAG,
             "GUIDED_TIMEOUT": 1,
+            "AIRSPEED_MIN": 13,
+            "AIRSPEED_CRUISE": 22,
             "SCHED_LOOP_RATE": 100,
             "RNGFND1_TYPE": 100,
             "RNGFND1_ORIENT": 25,
@@ -18176,6 +18197,38 @@ return update, 200
             self.wait_statustext("Go-around: %s" % reason, check_context=True, timeout=30)
             self.wait_mode(mode_name)
 
+        def start_at(seq):
+            '''the companion computer takes the aircraft on the way to this mission item'''
+            self.change_mode('AUTO')
+            self.set_current_waypoint(seq)
+            self.context_clear_collection('STATUSTEXT')
+            mode(GUIDED, want=0)
+            self.wait_mode('GUIDED')
+
+        def slow():
+            '''the companion computer asks for less than AIRSPEED_CRUISE'''
+            companion.command(mav.MAV_CMD_GUIDED_CHANGE_SPEED, 0, 16)
+            self.wait_airspeed(15, 17, minimum_duration=3, timeout=60)
+
+        def cruise():
+            self.wait_airspeed(21, 23, minimum_duration=3, timeout=60)
+
+        def no_go_around(seq):
+            '''the mission goes on where it stopped'''
+            self.delay_sim_time(2, "a jump that must not come")
+            self.assert_mode_is('AUTO')
+            self.assert_current_waypoint(seq)
+            if any("Go-around" in t.text for t in self.context_collection('STATUSTEXT')):
+                raise NotAchievedException("There was a go-around")
+
+        self.start_subtest("On the ground the mission does not jump")
+        self.change_mode('GUIDED')
+        mode(AUTO, want=0)
+        self.wait_mode('AUTO')
+        self.delay_sim_time(2, "a jump that must not come")
+        if self.mav.waypoint_current() >= 4:
+            raise NotAchievedException("The mission starts at the go-around")
+
         self.start_subtest("Changes of the mode")
         self.change_mode('AUTO')
         self.wait_ready_to_arm()
@@ -18212,8 +18265,50 @@ return update, 200
         self.assert_mode_is('GUIDED')
         self.change_mode('AUTO')
 
+        self.start_subtest("The companion computer ends its approach, high")
+        start_at(3)
+        mode(AUTO, want=0)
+        go_around("companion computer")
+        self.wait_current_waypoint(5, timeout=10)
+        self.set_current_waypoint(3)
+        self.context_clear_collection('STATUSTEXT')
+        mode(AUTO, want=0)          # the mode is AUTO, so this is no go-around
+        no_go_around(3)
+
+        self.start_subtest("The operator ends GUIDED, or there is no go-around")
+        start_at(3)
+        self.change_mode('AUTO')
+        no_go_around(3)
+        self.set_parameter("GUIDED_GA_TAG", 0)
+        start_at(3)
+        mode(AUTO, want=0)
+        self.wait_mode('AUTO')
+        no_go_around(3)
+        self.set_parameter("GUIDED_GA_TAG", TAG)
+
+        self.start_subtest("A speed request ends with GUIDED")
+        start_at(3)
+        slow()
+        self.change_mode('AUTO')            # the operator
+        cruise()
+        mode(GUIDED, want=0)
+        self.wait_mode('GUIDED')
+        cruise()
+        slow()
+        mode(AUTO, want=0)
+        go_around("companion computer")
+        cruise()
+
+        self.start_subtest("The companion computer ends its approach, low")
+        approach(12, 14)
+        mode(AUTO, want=0)
+        go_around("companion computer")
+        self.wait_current_waypoint(5, timeout=10)
+        self.wait_altitude(55, 65, relative=True, timeout=60)
+
         self.start_subtest("The companion computer stops")
         approach(12, 14)
+        slow()
         self.delay_sim_time(3, "a go-around that must not come")
         self.assert_mode_is('GUIDED')
         companion.roll = None
@@ -18225,6 +18320,7 @@ return update, 200
         mode(GUIDED)            # it is still low
         self.wait_current_waypoint(5, timeout=10)
         self.wait_altitude(55, 65, relative=True, timeout=60)
+        cruise()
 
         self.start_subtest("Too low")
         approach(4, 14)
@@ -18260,6 +18356,10 @@ return update, 200
         companion.roll = None
         go_around("no jump tag 101, RTL", 'RTL')
         self.wait_altitude(40, 200, relative=True, timeout=120)
+        start_at(3)
+        mode(AUTO, want=FAILED)
+        go_around("companion computer", 'RTL')
+        self.wait_statustext("Go-around: no jump tag 101, RTL", check_context=True)
         self.set_parameter("GUIDED_GA_TAG", TAG)
 
         self.start_subtest("A landing")
