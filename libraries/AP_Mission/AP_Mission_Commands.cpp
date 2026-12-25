@@ -15,6 +15,7 @@
 #include <RC_Channel/RC_Channel.h>
 #include <AP_Mount/AP_Mount.h>
 #include <AC_Fence/AC_Fence.h>
+#include <AP_VESCCAN/AP_VESCCAN.h>
 
 #if AP_RC_CHANNEL_ENABLED
 bool AP_Mission::start_command_do_aux_function(const AP_Mission::Mission_Command& cmd)
@@ -261,6 +262,14 @@ bool AP_Mission::start_command_do_set_roi(const AP_Mission::Mission_Command &cmd
     return false;
 #endif  // HAL_MOUNT_ENABLED
 }
+
+#if AP_VESCCAN_ENABLED
+bool AP_Mission::start_command_release_pack(const AP_Mission::Mission_Command& cmd)
+{
+    AP_VESCCAN *vesccan = AP::vesccan();
+    return vesccan != nullptr && vesccan->release_pack(cmd.p1);
+}
+#endif  // AP_VESCCAN_ENABLED
 
 bool AP_Mission::start_command_fence(const AP_Mission::Mission_Command& cmd)
 {

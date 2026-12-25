@@ -21,6 +21,7 @@
 #include <AP_Param/AP_Param.h>
 #include <StorageManager/StorageManager.h>
 #include <AP_Common/float16.h>
+#include <AP_VESCCAN/AP_VESCCAN_config.h>
 
 // definitions
 #define AP_MISSION_EEPROM_VERSION           0x65AE  // version number stored in first four bytes of eeprom.  increment this by one when eeprom format is changed
@@ -1026,6 +1027,9 @@ private:
 
     bool start_command_do_sprayer(const AP_Mission::Mission_Command& cmd);
     bool start_command_do_scripting(const AP_Mission::Mission_Command& cmd);
+#if AP_VESCCAN_ENABLED
+    bool start_command_release_pack(const AP_Mission::Mission_Command& cmd);
+#endif
     bool start_command_do_gimbal_manager_pitchyaw(const AP_Mission::Mission_Command& cmd);
     bool start_command_do_set_roi(const AP_Mission::Mission_Command &cmd);
     bool start_command_fence(const AP_Mission::Mission_Command& cmd);

@@ -14,6 +14,7 @@
 #include <AP_ServoRelayEvents/AP_ServoRelayEvents_config.h>
 #include <AP_Terrain/AP_Terrain.h>
 #include <AP_Vehicle/AP_Vehicle_Type.h>
+#include <AP_VESCCAN/AP_VESCCAN.h>
 #include <GCS_MAVLink/GCS.h>
 #include <RC_Channel/RC_Channel_config.h>
 #include <AC_Fence/AC_Fence.h>
@@ -436,6 +437,9 @@ bool AP_Mission::verify_command(const Mission_Command& cmd)
     case MAV_CMD_SET_CAMERA_SOURCE:
     case MAV_CMD_VIDEO_START_CAPTURE:
     case MAV_CMD_VIDEO_STOP_CAPTURE:
+#if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_1:
+#endif
         return true;
     default:
         return _cmd_verify_fn(cmd);
@@ -517,6 +521,10 @@ bool AP_Mission::start_command(const Mission_Command& cmd)
         return start_command_parachute(cmd);
     case MAV_CMD_DO_SEND_SCRIPT_MESSAGE:
         return start_command_do_scripting(cmd);
+#if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_1:
+        return start_command_release_pack(cmd);
+#endif
     case MAV_CMD_DO_SPRAYER:
         return start_command_do_sprayer(cmd);
     case MAV_CMD_DO_SET_RESUME_REPEAT_DIST:
@@ -1559,6 +1567,20 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         cmd.content.scripting.p3 = packet.param4;
         break;
 
+#if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_1:                                // release a battery pack. The code in param2 is always the same
+        switch (AP_VESCCAN::check_release_params(packet.param1, packet.param2)) {
+        case 0:
+            break;
+        case 1:
+            return MAV_MISSION_INVALID_PARAM1;
+        default:
+            return MAV_MISSION_INVALID_PARAM2;
+        }
+        cmd.p1 = packet.param1;                         // 0 = lowest charge, number of a battery, or CAN ID of a pack
+        break;
+#endif
+
 #if AP_EXTERNAL_BINDING_ENABLED
     case MAV_CMD_NAV_SCRIPT_TIME:
         cmd.content.nav_script_time.command = packet.param1;
@@ -2114,6 +2136,13 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         packet.param3 = cmd.content.scripting.p2;
         packet.param4 = cmd.content.scripting.p3;
         break;
+
+#if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_1:
+        packet.param1 = cmd.p1;
+        packet.param2 = AP_VESCCAN::RELEASE_CODE;
+        break;
+#endif
 
 #if AP_EXTERNAL_BINDING_ENABLED
     case MAV_CMD_NAV_SCRIPT_TIME:
@@ -3203,6 +3232,10 @@ const char *AP_Mission::Mission_Command::type() const
         return "Winch";
     case MAV_CMD_DO_SEND_SCRIPT_MESSAGE:
         return "Scripting";
+#if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_1:
+        return "ReleasePack";
+#endif
     case MAV_CMD_DO_JUMP:
         return "Jump";
     case MAV_CMD_DO_JUMP_TAG:
