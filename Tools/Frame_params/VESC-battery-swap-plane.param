@@ -97,7 +97,7 @@ BRD_SER2_RTSCTS,1           # RTS and CTS are connected
 # TELEM3: companion computer (this port is MAV4). It must use the system ID of the aircraft
 SERIAL5_PROTOCOL,2          # MAVLink 2
 SERIAL5_BAUD,921            # 921600, this port has no flow control
-MAV4_OPTIONS,32             # it can only ask for roll, height, telemetry, and AUTO or GUIDED. All other messages are refused
+MAV4_OPTIONS,32             # it can only ask for roll, height, course, speed, telemetry, and AUTO or GUIDED. All other messages are refused
 SCHED_LOOP_RATE,100         # Hz, for ATTITUDE at 50 Hz
 GUIDED_TIMEOUT,1            # s, then a roll request is too old
 
@@ -111,7 +111,7 @@ RNGFND1_MAX,80              # m, on a bright surface in the sun. 30 m on a dark 
 RNGFND_LANDING,1            # also for the flare
 
 # go-around from a pickup that the companion computer flies in GUIDED
-GUIDED_GA_TAG,100           # the mission needs JUMP_TAG 100 where the go-around starts. Without it the aircraft returns
+GUIDED_GA_TAG,100           # the mission needs JUMP_TAG 100 where the go-around starts. AUTO from the companion computer also starts there. Without the tag the aircraft returns
 GUIDED_GA_BELOW,25          # m, the checks start here. It must be less than the range of the rangefinder
 GUIDED_GA_MIN,8             # m, the approach is at 12 m
 GUIDED_GA_TIME,0.7          # s without a roll request, less than GUIDED_TIMEOUT
