@@ -60,6 +60,9 @@ A swap in flight:
 A pack that goes off the bus without a word is lost after 1 s. Its battery is not
 healthy for 10 s, or until a new pack needs it.
 
+A pack that reports a fault is not lost. It keeps its battery, which is not healthy, and
+it counts in the total again when the fault is gone and it carries the bus.
+
 ## Failsafes
 
 All of them belong to the battery of type 33. Without it the vehicle does not arm
