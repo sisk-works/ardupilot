@@ -17608,6 +17608,199 @@ return update, 200
         self.start_subtest("No frame of the bus is lost")
         self.assert_no_lost_can_frames(0)
 
+    def VESCWinch(self):
+        '''a winch with a VESC motor controller'''
+        bus = vesc_bus.Process()
+        try:
+            self.fly_vesc_winch(bus)
+        finally:
+            bus.close()
+
+    def fly_vesc_winch(self, bus):
+        '''the test VESCWinch with a running simulation of the bus'''
+        RELAXED, LENGTH, RATE, HOLD, RETRACT = 0, 1, 2, 5, 6
+        FAILED = mavutil.mavlink.MAV_RESULT_FAILED
+        HEALTHY = mavutil.mavlink.MAV_WINCH_STATUS_HEALTHY
+        FULL = mavutil.mavlink.MAV_WINCH_STATUS_FULLY_RETRACTED
+        MOVING = mavutil.mavlink.MAV_WINCH_STATUS_MOVING
+
+        self.set_parameters({
+            "CAN_P1_DRIVER": 1,
+            "CAN_D1_PROTOCOL": 15,
+            "VESC_WN_ID": 10,
+        })
+        self.customise_SITL_commandline(["--sim-periph-lockstep"])
+        self.context_collect('STATUSTEXT')
+
+        def text(t, timeout=10):
+            self.wait_statustext(t, check_context=True, timeout=timeout)
+
+        def refused(t):
+            self.assert_prearm_failure(t, other_prearm_failures_fatal=False)
+
+        def winch(action, length=0, rate=0, want_result=mavutil.mavlink.MAV_RESULT_ACCEPTED):
+            self.context_clear_collection('STATUSTEXT')
+            self.run_cmd(mavutil.mavlink.MAV_CMD_DO_WINCH, p1=1, p2=action, p3=length, p4=rate, want_result=want_result)
+
+        def status(flags, length):
+            self.assert_receive_message('WINCH_STATUS', timeout=5, condition=(
+                "WINCH_STATUS.status==%u and abs(WINCH_STATUS.line_length-(%f))<0.1" % (flags, length)))
+
+        self.start_subtest("Pre-arm checks")
+        refused("Winch: set VESC_WN_*")
+        winch(RETRACT, want_result=FAILED)
+        text("Winch refused: set VESC_WN_*")
+        self.set_parameters({
+            "VESC_WN_STEPS": 1000,
+            "VESC_WN_AMPS": 40,
+            "VESC_WN_HOLD": 60,
+            "VESC_WN_SPEED": 1,
+            "VESC_WN_LENGTH": 15,
+        })
+        refused("Winch: VESC (ID 10) is silent")
+        winch(RETRACT, want_result=FAILED)
+        text("Winch refused: silent")
+        bus.command("winch", 10, 1000)
+        text("Winch: VESC (ID 10) found")
+        bus.command("motor-fault", 10, 4)
+        text("Winch: VESC (ID 10) fault 4")
+        refused("Winch: VESC (ID 10) has fault 4")
+        bus.command("motor-fault", 10, 0)
+        text("Winch: VESC (ID 10) fault 4 is gone")
+
+        self.start_subtest("Nothing moves without a command")
+        self.delay_sim_time(5, "a command that must not come")
+        if bus.status()['winch']['commands'] != 0:
+            raise NotAchievedException("A command after the start: %s" % str(bus.status()))
+        status(HEALTHY, 0)
+
+        self.start_subtest("Refused commands")
+        winch(LENGTH, 16, want_result=FAILED)
+        text("Winch refused: more than VESC_WN_LENGTH")
+        winch(3, want_result=FAILED)
+        text("Winch refused: wrong command")
+        self.set_safetyswitch_on()
+        winch(LENGTH, 2, want_result=FAILED)
+        text("Winch refused: safety switch")
+        self.set_safetyswitch_off()
+
+        self.start_subtest("Lower a length")
+        winch(LENGTH, 5, 0.5)
+        text("Winch: line out")
+        self.assert_receive_message('WINCH_STATUS', timeout=5, condition="WINCH_STATUS.status==%u" % (HEALTHY | MOVING))
+        text("Winch: holds, 5", timeout=30)
+        status(HEALTHY, 5)
+        top = bus.status()['winch']['top_speed']
+        if not 0.45 < top < 0.55:
+            raise NotAchievedException("Line speed %f, want 0.5" % top)
+
+        self.start_subtest("Run with a rate, and hold")
+        winch(RATE, rate=1)
+        text("Winch: line out")
+        self.delay_sim_time(3, "some line")
+        winch(HOLD)
+        text("Winch: holds")
+        self.delay_sim_time(1, "the reel to stop")
+        out = bus.status()['winch']['line']
+        self.delay_sim_time(3, "a movement that must not come")
+        if not 7 < out < 9 or abs(bus.status()['winch']['line'] - out) > 0.01:
+            raise NotAchievedException("The winch does not hold: %f, then %s" % (out, str(bus.status())))
+
+        self.start_subtest("A relaxed winch gets no commands")
+        winch(RELAXED)
+        text("Winch: relaxed")
+        before = bus.status()['winch']['commands']
+        self.delay_sim_time(3, "a command that must not come")
+        if bus.status()['winch']['commands'] > before + 1:
+            raise NotAchievedException("The winch is not relaxed")
+
+        self.start_subtest("The line is stuck")
+        bus.command("winch-snag", 4)
+        winch(RETRACT)
+        text("Winch: line in")
+        text("Winch: stalled, 4.0 m out", timeout=30)
+        status(HEALTHY, 4)
+
+        self.start_subtest("The reel is full")
+        bus.command("winch-snag", "none")
+        winch(RETRACT)
+        text("Winch: hook is in", timeout=30)
+        status(HEALTHY | FULL, 0)
+
+        self.start_subtest("Lower the hook from a mission")
+        items = [
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 50),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 400, 0, 50),
+            self.create_MISSION_ITEM_INT(mavutil.mavlink.MAV_CMD_DO_WINCH, p1=1, p2=LENGTH, p3=10, p4=1),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 400, 400, 50),
+        ]
+        self.upload_simple_relhome_mission(items)
+        item = self.download_using_mission_protocol(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)[3]
+        got = (item.command, item.param1, item.param2, item.param3, item.param4)
+        if got != (mavutil.mavlink.MAV_CMD_DO_WINCH, 1, LENGTH, 10, 1):
+            raise NotAchievedException("Bad mission item: %s" % str(item))
+        self.context_clear_collection('STATUSTEXT')
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        text("Winch: line out", timeout=120)
+        text("Winch: holds, 10.0 m out", timeout=60)
+
+        self.start_subtest("The winch pulls a pack into its bay")
+        bus.command("winch-catch", 104, 1104, 0.9)
+        winch(RETRACT)
+        text("Winch: pack 104 is in the bay", timeout=60)
+        status(HEALTHY | FULL, -vesc_bus.Winch.PACK_LINE)
+        bad = [m.text for m in self.context_collection('STATUSTEXT') if "stalled" in m.text or "hook is in" in m.text]
+        if bad:
+            raise NotAchievedException("Wrong end of the movement: %s" % str(bad))
+
+        self.start_subtest("The controller of the winch is silent")
+        bus.command("winch-snag", "none")
+        winch(LENGTH, 10)
+        self.delay_sim_time(3, "some line")
+        bus.command("winch-off")
+        text("Winch: no signal, stopped")
+        text("Winch: VESC (ID 10) is silent")
+        self.assert_mode_is('AUTO')
+        bus.command("winch", 10, 1000)
+        text("Winch: VESC (ID 10) found")
+        self.delay_sim_time(3, "a movement that must not come")
+        if abs(bus.status()['winch']['top_speed']) > 0:
+            raise NotAchievedException("The winch moved: %s" % str(bus.status()))
+
+        self.start_subtest("The winch is relaxed after the flight")
+        winch(HOLD)
+        self.fly_home_land_and_disarm()
+        self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+        self.delay_sim_time(1, "the last command")
+        before = bus.status()['winch']['commands']
+        self.delay_sim_time(3, "a command that must not come")
+        if bus.status()['winch']['commands'] != before:
+            raise NotAchievedException("The winch is not relaxed")
+
+        self.start_subtest("The log has the state of the winch")
+        seen = set()
+        dfreader = self.dfreader_for_current_onboard_log()
+        while True:
+            m = dfreader.recv_match(type='VWIN')
+            if m is None:
+                break
+            seen.add(m.St)
+        if not {1, 2, 3}.issubset(seen):
+            raise NotAchievedException("Bad states of the winch in the log: %s" % str(seen))
+
+        self.start_subtest("The autopilot starts again in a movement")
+        self.assert_no_lost_can_frames(0)
+        winch(RATE, rate=1)
+        self.delay_sim_time(2, "some line")
+        self.reboot_sitl()
+        first = bus.status()['winch']
+        self.delay_sim_time(5, "a movement that must not come")
+        last = bus.status()['winch']
+        if first['line'] < 1 or last['line'] != first['line'] or last['commands'] != first['commands']:
+            raise NotAchievedException("The winch moved after a start: %s then %s" % (str(first), str(last)))
+
     def tests1c(self):
         '''return list of all tests'''
         ret = ([
@@ -17684,6 +17877,7 @@ return update, 200
             self.UTMGlobalPositionWaypoint,
             self.PPPPeriph,
             self.VESCBus,
+            self.VESCWinch,
             self.steplessAHRSSwitch,
             self.DO_REPOSITION_mode_change_refused,
             self.JSONAirData,

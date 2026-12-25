@@ -12,6 +12,10 @@ SITL waits for it. Commands come as lines on the standard input:
   motor ID                  a motor controller has power
   motor-off ID
   motor-fault ID CODE
+  winch ID STEPS            the motor controller of a winch has power, the line is in
+  winch-snag METRES         the line does not come in more than this. "none" removes it
+  winch-catch ID SERIAL SOC a pack hangs on the hook, 2 m of its line go on the reel
+  winch-off
   status                    prints one line with JSON
 
 AP_FLAKE8_CLEAN
@@ -34,6 +38,7 @@ EXTENDED = 0x80000000
 CHANNELS = 32
 
 # commands of the VESC firmware
+SET_RPM, SET_HANDBRAKE, CURRENT_LIMITS = 3, 12, 21
 SET_DUTY, SET_CURRENT, SHORT_BUFFER, STATUS, SET_CURRENT_REL, STATUS_4, STATUS_5 = 0, 1, 8, 9, 10, 16, 27
 V_TOT, I_IN, V_CELL, SOC_SOH_TEMP_STAT = 38, 39, 41, 45
 SHARE, RELEASE = 200, 201
@@ -109,6 +114,8 @@ class Pack:
 
 class Motor:
     '''a motor controller'''
+    COMMANDS = SET_DUTY, SET_CURRENT, SET_CURRENT_REL
+
     def __init__(self, id):
         self.id = id
         self.fault = 0
@@ -141,11 +148,82 @@ class Motor:
             yield STATUS_5, struct.pack('>ihh', 0, 560, 0)
 
 
+class Winch(Motor):
+    '''a motor controller with a reel. line is in m, positive is out'''
+    COMMANDS = SET_RPM, SET_HANDBRAKE, CURRENT_LIMITS
+    TIMEOUT_MS = 1000       # setting of the controller: then it brakes
+    NEWTON_FOR_AMP = 4
+    PACK_LINE = 2.0
+    WEIGHT, SEAT = 42, 134  # N, a pack on the line, and into its bay
+
+    def __init__(self, id, steps):
+        super().__init__(id)
+        self.steps = steps
+        self.line = 0.0
+        self.speed = 0.0
+        self.want = 0.0
+        self.limit = 0.0
+        self.top_speed = 0.0
+        self.snag = None
+        self.catch = None
+
+    def step(self):
+        '''one millisecond'''
+        self.age_ms += 1
+        if self.age_ms > self.TIMEOUT_MS:
+            self.want = 0.0
+        self.speed += min(max(self.want - self.speed, -0.005), 0.005)
+        line = self.line + self.speed / 1000
+        stop = self.snag if self.snag is not None else 0.0 if self.catch is None else -self.PACK_LINE
+        force = self.limit * self.NEWTON_FOR_AMP
+        if self.catch is not None and self.speed < 0 and force < self.WEIGHT:
+            stop = self.line
+        elif self.catch is not None and force < self.SEAT:
+            stop = max(stop, 0.1 - self.PACK_LINE)
+        if self.speed < 0 and line < stop:
+            line = max(stop, min(line, self.line))
+            self.speed = 0.0
+        self.line = line
+        self.top_speed = max(self.top_speed, abs(self.speed))
+
+    def seated(self):
+        '''ID, serial number and charge of the pack that is in the bay now'''
+        if self.catch is None or self.line > 0.05 - self.PACK_LINE:
+            return None
+        pack, self.catch = self.catch, None
+        self.snag = self.line       # the latches hold it
+        return pack
+
+    def on_command(self, command, data):
+        '''each command has one number, the limits have two'''
+        if command == CURRENT_LIMITS:
+            self.limit = struct.unpack('>ii', data)[1] / 1000
+            return
+        value, = struct.unpack('>i', data)
+        self.want = value / self.steps / 10 if command == SET_RPM else 0.0
+        self.age_ms = 0
+        self.commands += 1
+
+    def amps(self):
+        '''current from the battery'''
+        return 0.75 * abs(self.speed)
+
+    def frames(self, ms):
+        '''frames of this millisecond'''
+        if ms % 20 == self.id % 20:
+            stalled = self.want != 0 and self.speed == 0
+            amps = self.limit if stalled else 10
+            yield STATUS, struct.pack('>ihh', round(self.speed * self.steps * 10), round(10 * amps), 0)
+            yield STATUS_4, struct.pack('>hhhh', 300, 350, round(10 * self.amps()), 0)
+            yield STATUS_5, struct.pack('>ihh', round(self.line * self.steps), 560, 0)
+
+
 class Bus:
     '''all nodes and the sockets'''
     def __init__(self, number):
         self.packs = {}
         self.motors = {}
+        self.winch = None
         self.ms = None
         self.wrong = 0
         interface = os.environ.get('SITL_MULTICAST_IF_ADDR') or '0.0.0.0'
@@ -190,21 +268,30 @@ class Bus:
                 self.wrong += 1
                 continue
             command, id, data = eid >> 8 & 0xFF, eid & 0xFF, packet[10:]
+            node = self.controller(id)
             if command == RELEASE and id in self.packs:
                 self.packs[id].on_release(data)
-            elif id not in self.motors:
+            elif node is None:
                 continue
-            elif command in (SET_DUTY, SET_CURRENT, SET_CURRENT_REL):
-                self.motors[id].on_command(command, data)
+            elif command in node.COMMANDS:
+                node.on_command(command, data)
             elif command == SHORT_BUFFER and data[1:] == ASK_FAULT:
-                self.send(SHORT_BUFFER, data[0], bytes([id, 1]) + ASK_FAULT[1:] + bytes([self.motors[id].fault]))
+                self.send(SHORT_BUFFER, data[0], bytes([id, 1]) + ASK_FAULT[1:] + bytes([node.fault]))
+
+    def controller(self, id):
+        '''the motor controller with this ID'''
+        return self.winch if self.winch is not None and self.winch.id == id else self.motors.get(id)
 
     def step(self):
         '''one millisecond'''
-        nodes = list(self.packs.values()) + list(self.motors.values())
-        amps = 2 + sum(m.amps() for m in self.motors.values())
+        controllers = list(self.motors.values()) + [self.winch] * (self.winch is not None)
+        nodes = list(self.packs.values()) + controllers
+        amps = 2 + sum(m.amps() for m in controllers)
         for node in nodes:
             node.step()
+        pack = self.winch.seated() if self.winch is not None else None
+        if pack is not None:
+            self.packs[pack[0]] = Pack(*pack)
         sharing = [p for p in self.packs.values() if p.state == SHARING]
         for p in self.packs.values():
             p.amps = amps / len(sharing) if p in sharing else 0
@@ -232,7 +319,7 @@ class Bus:
     def command(self, line):
         '''one line of the standard input'''
         name, *args = line.split()
-        id = int(args[0]) if args else 0
+        id = int(args[0]) if args and args[0].isdigit() else 0
         if name == 'pack':
             self.packs[id] = Pack(id, int(args[1]), *[float(a) for a in args[2:]])
         elif name == 'remove':
@@ -246,13 +333,23 @@ class Bus:
         elif name == 'motor-off':
             self.motors.pop(id)
         elif name == 'motor-fault':
-            self.motors[id].fault = int(args[1])
+            self.controller(id).fault = int(args[1])
+        elif name == 'winch':
+            self.winch = Winch(id, float(args[1]))
+        elif name == 'winch-snag':
+            self.winch.snag = None if args[0] == 'none' else float(args[0])
+        elif name == 'winch-catch':
+            self.winch.snag = None
+            self.winch.catch = (id, int(args[1]), float(args[2]))
+        elif name == 'winch-off':
+            self.winch = None
         elif name == 'status':
             print(json.dumps({
                 'ms': self.ms,
                 'wrong': self.wrong,
                 'packs': {p.id: p.__dict__ for p in self.packs.values()},
                 'motors': {m.id: m.__dict__ for m in self.motors.values()},
+                'winch': None if self.winch is None else self.winch.__dict__,
             }), flush=True)
         else:
             raise ValueError('unknown command: %s' % line)
