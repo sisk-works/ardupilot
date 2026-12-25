@@ -28,6 +28,9 @@ FLASH_RESERVE_START_KB 128
 # to use a different RAM_MAP
 env USE_ALT_RAM_MAP 1
 
+# driver for VESC motor controllers and battery packs, see libraries/AP_VESCCAN
+env AP_VESC_RUST 1
+
 # flash size
 FLASH_SIZE_KB 2048
 
