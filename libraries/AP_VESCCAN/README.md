@@ -1,7 +1,8 @@
-# VESC motor controllers and battery packs on one CAN bus
+# VESC motor controllers, battery packs and a winch on one CAN bus
 
 This driver commands motor controllers with the VESC protocol and reads battery
-packs that send VESC BMS frames. The packs can be swapped in flight.
+packs that send VESC BMS frames. The packs can be swapped in flight. A winch with
+a VESC on the same bus picks them up.
 
 It runs on ChibiOS boards with `env AP_VESC_RUST 1` in `hwdef.dat`
 (Pixhawk6C), on the Linux board `portenta_x8`, and in SITL. `./waf configure
@@ -27,6 +28,7 @@ DroneCAN nodes. In the motor controllers switch on the status messages 1 and 4
 | `VESC_PACKS` | number of packs that must carry the bus before arming |
 | `VESC_PWR_LOW` | W. The packs report what they can give now. Less than this for 3 s is a low battery |
 | `VESC_OPTIONS` | bit 0 permits the release of a pack when armed |
+| `VESC_WN_ID` and the other `VESC_WN_` | winch, see below |
 | `BATT_MONITOR` | 33: the total of all packs. It has the failsafes |
 | `BATT2_MONITOR`, `BATT3_MONITOR` ... | 34: one pack each, up to 8 |
 
@@ -43,8 +45,9 @@ serial number, and the driver finds it with its first frame.
   state `UNDEFINED`.
 - A pack without a free battery also counts in the total. It gets the next battery
   that becomes free.
-- `BATTERY_STATUS.battery_function` is the CAN ID of the pack (100 to 119). The
-  enum of this field ends below 100, and the message has no better field.
+- `SMART_BATTERY_INFO` has the name of the pack (`Pack 104`, empty without a pack), its
+  serial number and its number of cells. Its `id` is the one of `BATTERY_STATUS`: 1
+  for battery 2. One battery is sent every 2 s.
 - The log message `VPCK` has the battery instance, the CAN ID and the serial
   number, so `BAT` can be read for each pack.
 
@@ -84,7 +87,8 @@ low charge is normal before a swap.
 
 The driver does not arm the vehicle when a motor controller is silent or has a
 fault, a pack has a fault, fewer packs than `VESC_PACKS` carry the bus, the power is
-below `VESC_PWR_LOW`, a release is not complete, or another node commands the motors.
+below `VESC_PWR_LOW`, a release is not complete, another node commands the motors, or
+the winch is silent or not set.
 
 ## Release of a pack
 
@@ -100,6 +104,54 @@ set, when no other pack carries the bus, when the other packs can not carry the
 load, and when a release is active. The ground station gets `FAILED` and a message
 with the reason. In a mission the vehicle goes on with the next item.
 
+## Winch
+
+The motor of the winch has a VESC with the CAN ID `VESC_WN_ID` (0 is no winch), and a
+friction clutch between the motor and the reel. The driver controls the speed of the line. The
+controller limits the motor current.
+
+| Parameter | Value |
+|---|---|
+| `VESC_WN_STEPS` | steps of the tachometer for 1 m of line: 3 x motor poles x gear ratio / circumference of the reel in m. Negative when the line comes in with a positive motor speed |
+| `VESC_WN_AMPS` | limit of the motor current in a movement. It must seat the pack, with less pull than the slip of the clutch |
+| `VESC_WN_HOLD` | current that holds the line. It must hold more than the slip of the clutch |
+| `VESC_WN_SPEED` | m/s, the largest speed of the line |
+| `VESC_WN_LENGTH` | m, the most line that goes out |
+
+In the controller switch on the status messages 1, 4 and 5 at 50 Hz, and tune the speed
+controller. Set its timeout to 500 ms or less and its timeout brake current to
+`VESC_WN_HOLD`: then it stops and holds the line when the autopilot is silent.
+
+`MAV_CMD_DO_WINCH`, as a command or as a mission item. param1 is not used, a mission
+goes on with the next item at once:
+
+| param2 | Movement |
+|---|---|
+| 0 | relaxed: the driver sends nothing |
+| 1 | param3 m of line out, or in when it is negative, with param4 m/s (0 is `VESC_WN_SPEED`) |
+| 2 | param4 m/s: positive is out to `VESC_WN_LENGTH`, negative is in to the end |
+| 5 | hold |
+| 6 | in to the end |
+
+Nothing moves after a start before a command comes. These end a movement, and then the
+winch holds:
+
+- The length of the command. Message: `Winch: holds, 12.0 m out`.
+- The motor does not turn for 1 s: `Winch: stalled`. When the line comes in and less than
+  3 m are out it is the full reel: `Winch: hook is in`, and the length is 0 again.
+- A pack comes on the bus when the line comes in: `Winch: pack 104 is in the bay`. The
+  driver knows it from the first frame of the pack, and pulls 1 s more.
+- The controller is silent for 0.5 s: `Winch: no signal, stopped`. The same when the main
+  loop of the autopilot stops.
+
+The length comes from the tachometer. It starts at 0, so the line must be in when the
+autopilot starts. Each slip of the clutch makes an error, and the next `hook is in`
+removes it. `WINCH_STATUS` and the log message `VWIN` have the state, the length, the
+speed, the voltage, the current and the temperature.
+
+The battery packs must know the ID of the winch. It is not a motor, and it gets no share of
+the current limit that they send to the motors.
+
 ## Motor controllers
 
 ESC telemetry has the speed, the input current, the voltage, the temperatures of
@@ -111,11 +163,45 @@ ID 254.
 Only one node commands the motors. When commands from another node are on the bus the
 driver waits, and it does not arm.
 
+## Other functions for a swap in flight
+
+They need no VESC. `Tools/Frame_params/VESC-battery-swap-plane.param` has the values.
+
+- **Backup battery of the electronics:** `BATT5_MONITOR` 8 reads the DroneCAN message
+  `BatteryInfo` with the battery ID `BATT5_SERIAL_NUM`. ArduPilot does not arm when it is
+  missing or below `BATT5_ARM_VOLT`. In flight it gives only a message.
+- **One of two links is lost:** `MAV2: ground station lost` after 5 s without a heartbeat
+  of the ground station, and `MAV2: ground station is back`. The number is the one of the
+  `MAVn_` parameters. The message comes only when another link still works. It
+  starts no action: that is `FS_LONG_ACTN`, for all links together.
+- **Companion computer:** bit 5 (32) of `MAVn_OPTIONS` permits only a short list on this port,
+  and only from the system ID of the aircraft. Everything else has no effect. A
+  command gets `DENIED`, and the operator gets one message each 30 s at most:
+  `MAV4: refused command 400 from 1/191`.
+
+  | Permitted | |
+  |---|---|
+  | `HEARTBEAT`, `TIMESYNC`, `STATUSTEXT`, `NAMED_VALUE_FLOAT` | |
+  | `SET_MESSAGE_INTERVAL`, `GET_MESSAGE_INTERVAL`, `REQUEST_MESSAGE` | telemetry. `REQUEST_DATA_STREAM` is refused, because it changes parameters |
+  | `SET_ATTITUDE_TARGET` | only roll |
+  | `GUIDED_CHANGE_ALTITUDE`, `GUIDED_CHANGE_HEADING` | |
+  | `DO_SET_MODE` to AUTO | from GUIDED or AUTO |
+  | `DO_SET_MODE` to GUIDED | from AUTO or GUIDED. Not in a takeoff, a landing, a low go-around, a failsafe or a breach of the fence |
+
+- **Go-around from GUIDED:** set `GUIDED_GA_TAG` to the number of a `JUMP_TAG` in the
+  mission. Lower than `GUIDED_GA_BELOW` the aircraft flies the mission from this tag when
+  no roll request comes for `GUIDED_GA_TIME`, when the downward rangefinder has no value,
+  or when it is lower than `GUIDED_GA_MIN`. Message: `Go-around: no roll request`. When the
+  mission has no such tag it is an RTL. A person who flies low in GUIDED without roll
+  requests also gets the go-around.
+
 ## Tests
 
     libraries/AP_Rust/vesc-core: cargo test
     ./waf --targets tests/test_vesc
-    Tools/autotest/autotest.py build.Plane test.Plane.VESCBus
+    Tools/autotest/autotest.py build.Plane test.Plane.VESCBus test.Plane.VESCWinch
+    Tools/autotest/autotest.py test.Plane.BackupBattery test.Plane.GCSLinkLost
+    Tools/autotest/autotest.py test.Plane.CompanionPort test.Plane.GuidedGoAround
     libraries/AP_Rust/check-object.py ap_vesc_rust.o
 
 The last one reads the object of a ChibiOS build (`build/<board>/rust`). It checks
