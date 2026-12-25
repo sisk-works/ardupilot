@@ -110,6 +110,52 @@ const AP_Param::GroupInfo AP_VESCCAN::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("PWR_LOW", 10, AP_VESCCAN, _low_power, 0),
 
+    // @Param: WN_ID
+    // @DisplayName: VESC CAN ID of the winch
+    // @Description: CAN ID of the motor controller of the winch. It must not be an ID of a motor. 0 is no winch
+    // @Range: 0 99
+    // @RebootRequired: True
+    // @User: Standard
+    AP_GROUPINFO("WN_ID", 11, AP_VESCCAN, _winch_can_id, 0),
+
+    // @Param: WN_STEPS
+    // @DisplayName: VESC winch steps for each metre
+    // @Description: Steps of the tachometer in the motor controller for 1 m of line: 3 x motor poles x gear ratio / circumference of the reel. Negative when the line comes in with a positive motor speed
+    // @User: Standard
+    AP_GROUPINFO("WN_STEPS", 12, AP_VESCCAN, _winch_steps, 0),
+
+    // @Param: WN_AMPS
+    // @DisplayName: VESC winch current limit
+    // @Description: Limit of the motor current when the winch moves. The pull must seat the load, and must be less than the slip of the clutch
+    // @Units: A
+    // @Range: 0 200
+    // @User: Standard
+    AP_GROUPINFO("WN_AMPS", 13, AP_VESCCAN, _winch_amps, 0),
+
+    // @Param: WN_HOLD
+    // @DisplayName: VESC winch hold current
+    // @Description: Motor current that holds the line when the winch does not move. It must hold more than the slip of the clutch
+    // @Units: A
+    // @Range: 0 200
+    // @User: Standard
+    AP_GROUPINFO("WN_HOLD", 14, AP_VESCCAN, _winch_hold, 0),
+
+    // @Param: WN_SPEED
+    // @DisplayName: VESC winch speed
+    // @Description: Largest speed of the line, and the speed of a command without a rate
+    // @Units: m/s
+    // @Range: 0.2 5
+    // @User: Standard
+    AP_GROUPINFO("WN_SPEED", 15, AP_VESCCAN, _winch_speed, 1),
+
+    // @Param: WN_LENGTH
+    // @DisplayName: VESC winch line length
+    // @Description: The most line that the winch lets out
+    // @Units: m
+    // @Range: 0 100
+    // @User: Standard
+    AP_GROUPINFO("WN_LENGTH", 16, AP_VESCCAN, _winch_length, 0),
+
     AP_GROUPEND
 };
 
@@ -138,6 +184,12 @@ void AP_VESCCAN::init()
         if (mask & (1UL << i)) {
             _channel[_num_motors++] = i;
         }
+    }
+    // the winch is one more controller after the motors. A motor with its ID would move it
+    const int16_t winch_id = _winch_can_id;
+    if (winch_id > 0 && winch_id < 100 && _num_motors < MAX_MOTORS &&
+        (winch_id < _first_id || winch_id >= _first_id + _num_motors)) {
+        _winch_id = winch_id;
     }
 
     auto *driver = NEW_NOTHROW AP_VESCCAN_Driver(*this);
@@ -202,6 +254,12 @@ ap_vesc_limits AP_VESCCAN::limits() const
     l.packs = constrain_int16(_min_packs, 0, 20);
     l.slots = _num_slots;
     l.armed = hal.util->get_soft_armed();
+    l.winch.id = _winch_id;
+    l.winch.steps = _winch_steps;
+    l.winch.amps = _winch_amps;
+    l.winch.hold = _winch_hold;
+    l.winch.speed = _winch_speed;
+    l.winch.length = _winch_length;
     return l;
 }
 
@@ -209,7 +267,7 @@ bool AP_VESCCAN::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
 {
     auto *driver = _driver.load();
     if (driver == nullptr) {
-        if (_motor_mask != 0 || _min_packs > 0) {
+        if (_motor_mask != 0 || _min_packs > 0 || _winch_can_id != 0) {
             hal.util->snprintf(failure_msg, failure_msg_len, "VESC: no CAN port has the protocol");
             return false;
         }
@@ -225,6 +283,15 @@ bool AP_VESCCAN::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
             return false;
         }
     }
+    if (_winch_can_id != _winch_id) {
+        hal.util->snprintf(failure_msg, failure_msg_len, "Winch: bad VESC_WN_ID");
+        return false;
+    }
+    if (_winch_id != 0 && (is_zero(_winch_steps) || !is_positive(_winch_amps) || !is_positive(_winch_hold) ||
+                           !is_positive(_winch_speed) || !is_positive(_winch_length))) {
+        hal.util->snprintf(failure_msg, failure_msg_len, "Winch: set VESC_WN_*");
+        return false;
+    }
     const ap_vesc_limits l = limits();
     if ((l.packs > 0 || is_positive(l.power)) && !_have_total) {
         // nobody starts a failsafe when a pack is lost
@@ -239,11 +306,20 @@ bool AP_VESCCAN::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
     case AP_VESC_RELEASE_ACTIVE:
         hal.util->snprintf(failure_msg, failure_msg_len, "Pack %u: release is not complete", unsigned(c.id));
         break;
-    case AP_VESC_REFUSE_MOTOR_SILENT:
-        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: motor %u (ID %u) is silent", unsigned(c.n + 1), unsigned(c.id));
+    case AP_VESC_REFUSE_MOTOR_SILENT: {
+        char name[32];
+        controller_name(c.n, c.id, name, sizeof(name));
+        hal.util->snprintf(failure_msg, failure_msg_len, "%s is silent", name);
         break;
-    case AP_VESC_REFUSE_MOTOR_FAULT:
-        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: motor %u (ID %u) has fault %u", unsigned(c.n + 1), unsigned(c.id), unsigned(c.value));
+    }
+    case AP_VESC_REFUSE_MOTOR_FAULT: {
+        char name[32];
+        controller_name(c.n, c.id, name, sizeof(name));
+        hal.util->snprintf(failure_msg, failure_msg_len, "%s has fault %u", name, unsigned(c.value));
+        break;
+    }
+    case AP_VESC_REFUSE_WINCH_SILENT:
+        hal.util->snprintf(failure_msg, failure_msg_len, "Winch: no status 1 or 5 (ID %u)", unsigned(c.id));
         break;
     case AP_VESC_REFUSE_PACK_FAULT:
         hal.util->snprintf(failure_msg, failure_msg_len, "Pack %u: has a fault", unsigned(c.id));
@@ -296,19 +372,34 @@ void AP_VESCCAN::battery_name(uint8_t slot, char *buf, uint8_t len) const
     }
 }
 
+void AP_VESCCAN::controller_name(uint8_t n, uint8_t id, char *buf, uint8_t len) const
+{
+    if (n >= _num_motors) {
+        hal.util->snprintf(buf, len, "Winch: VESC (ID %u)", unsigned(id));
+    } else {
+        hal.util->snprintf(buf, len, "VESC: motor %u (ID %u)", unsigned(n + 1), unsigned(id));
+    }
+}
+
+void AP_VESCCAN::show_winch(MAV_SEVERITY severity, const char *text) const
+{
+    ap_winch w {};
+    IGNORE_RETURN(winch(w));
+    GCS_SEND_TEXT(severity, "Winch: %s, %.1f m out", text, double(w.length));
+}
+
 void AP_VESCCAN::show_event(const ap_vesc_event &e) const
 {
     const unsigned id = e.id;
-    const unsigned motor_num = e.n + 1;
+    char name[32];
+    controller_name(e.n, e.id, name, sizeof(name));
     switch (ap_vesc_what(e.what)) {
     case AP_VESC_NOTHING:
         break;
-    case AP_VESC_PACK_FOUND: {
-        char name[32];
+    case AP_VESC_PACK_FOUND:
         battery_name(e.n, name, sizeof(name));
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Pack %u: %s", id, name);
         break;
-    }
     case AP_VESC_PACK_OFF:
         GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Pack %u: off the bus", id);
         break;
@@ -334,16 +425,31 @@ void AP_VESCCAN::show_event(const ap_vesc_event &e) const
         GCS_SEND_TEXT(MAV_SEVERITY_EMERGENCY, "No pack carries the bus");
         break;
     case AP_VESC_MOTOR_FOUND:
-        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "VESC: motor %u (ID %u) found", motor_num, id);
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "%s found", name);
         break;
     case AP_VESC_MOTOR_SILENT:
-        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "VESC: motor %u (ID %u) is silent", motor_num, id);
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "%s is silent", name);
         break;
     case AP_VESC_MOTOR_FAULT:
-        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "VESC: motor %u (ID %u) fault %u", motor_num, id, unsigned(e.value));
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "%s fault %u", name, unsigned(e.value));
         break;
     case AP_VESC_MOTOR_FAULT_GONE:
-        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "VESC: motor %u (ID %u) fault %u is gone", motor_num, id, unsigned(e.value));
+        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "%s fault %u is gone", name, unsigned(e.value));
+        break;
+    case AP_VESC_WINCH_THERE:
+        show_winch(MAV_SEVERITY_INFO, "holds");
+        break;
+    case AP_VESC_WINCH_STALLED:
+        show_winch(MAV_SEVERITY_WARNING, "stalled");
+        break;
+    case AP_VESC_WINCH_FULL:
+        show_winch(MAV_SEVERITY_NOTICE, "hook is in");
+        break;
+    case AP_VESC_WINCH_PACK:
+        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Winch: pack %u is in the bay", id);
+        break;
+    case AP_VESC_WINCH_STOPPED:
+        show_winch(MAV_SEVERITY_CRITICAL, "no signal, stopped");
         break;
     }
 }
@@ -354,6 +460,30 @@ void AP_VESCCAN::show_event(const ap_vesc_event &e) const
  */
 void AP_VESCCAN::write_log()
 {
+    ap_winch w;
+    if (winch(w)) {
+        // @LoggerMessage: VWIN
+        // @Description: Winch on the VESC bus
+        // @Field: TimeUS: Time since system startup
+        // @Field: St: state: 0 off, 1 holds, 2 line out, 3 line in
+        // @Field: Ok: 1 when the status frames come
+        // @Field: Len: line that is out
+        // @Field: Want: length at the end of the movement
+        // @Field: Spd: speed of the line, positive is out
+        // @Field: Im: motor current
+        // @Field: Ib: current from the bus
+        // @Field: Tm: temperature of the motor
+        AP::logger().WriteStreaming("VWIN", "TimeUS,St,Ok,Len,Want,Spd,Im,Ib,Tm", "s--mmnAAO", "F--000000", "QBBffffff",
+                                    AP_HAL::micros64(),
+                                    w.state,
+                                    uint8_t(w.healthy),
+                                    double(w.length),
+                                    double(w.target),
+                                    double(w.speed),
+                                    double(w.current),
+                                    double(w.current_in),
+                                    double(w.temp_motor));
+    }
     for (uint8_t i=0; i<_num_slots; i++) {
         ap_vesc_pack p;
         if (!pack(i, p)) {
@@ -441,6 +571,75 @@ bool AP_VESCCAN::release_pack(uint8_t target)
     return false;
 }
 
+bool AP_VESCCAN::winch_command(float action, float length, float rate)
+{
+    auto *driver = _driver.load();
+    if (driver == nullptr || _winch_id == 0) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Winch refused: no winch");
+        return false;
+    }
+    const uint8_t number = isfinite(action) && action >= 0 && action <= 254 ? uint8_t(action) : 255;
+    if (number != WINCH_RELAXED && number != WINCH_HOLD &&
+        hal.util->safety_switch_state() == AP_HAL::Util::SAFETY_DISARMED) {
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Winch refused: safety switch");
+        return false;
+    }
+    const char *reason = nullptr;
+    switch (driver->winch_command(number, length, rate)) {
+    case AP_WINCH_STARTED: {
+        ap_winch w {};
+        IGNORE_RETURN(winch(w));
+        const char *text[] { "relaxed", "holds", "line out", "line in" };
+        show_winch(MAV_SEVERITY_INFO, text[MIN(w.state, 3)]);
+        return true;
+    }
+    case AP_WINCH_NONE:
+        reason = "no winch";
+        break;
+    case AP_WINCH_NOT_SET:
+        reason = "set VESC_WN_*";
+        break;
+    case AP_WINCH_SILENT:
+        reason = "silent";
+        break;
+    case AP_WINCH_WRONG:
+        reason = "wrong command";
+        break;
+    case AP_WINCH_TOO_LONG:
+        reason = "more than VESC_WN_LENGTH";
+        break;
+    }
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Winch refused: %s", reason);
+    return false;
+}
+
+void AP_VESCCAN::send_winch_status(const GCS_MAVLINK &link) const
+{
+    ap_winch w;
+    if (!winch(w)) {
+        return;
+    }
+    uint32_t flags = 0;
+    if (w.healthy) {
+        flags |= MAV_WINCH_STATUS_HEALTHY;
+    }
+    if (w.full) {
+        flags |= MAV_WINCH_STATUS_FULLY_RETRACTED;
+    }
+    if (w.state == AP_WINCH_OUT || w.state == AP_WINCH_IN) {
+        flags |= MAV_WINCH_STATUS_MOVING;
+    }
+    mavlink_msg_winch_status_send(link.get_chan(),
+                                  AP_HAL::micros64(),
+                                  w.length,
+                                  w.speed,
+                                  NaNf,             // tension
+                                  w.v_in,
+                                  w.current_in,
+                                  w.temp_motor,
+                                  flags);
+}
+
 AP_VESCCAN_Driver::AP_VESCCAN_Driver(const AP_VESCCAN &front) :
     CANSensor("vesc-rx"),
     _front(front)
@@ -454,7 +653,11 @@ bool AP_VESCCAN_Driver::start()
     for (uint8_t i=0; i<count; i++) {
         ids[i] = _front.motor_id(i);
     }
-    if (!ap_vesc_abi_ok() || !ap_vesc_init(&_vesc, ids, count) || !ap_motors_init(&_motors)) {
+    uint8_t nodes = count;
+    if (_front.winch_id() != 0 && nodes < ARRAY_SIZE(ids)) {
+        ids[nodes++] = _front.winch_id();
+    }
+    if (!ap_vesc_abi_ok() || !ap_vesc_init(&_vesc, ids, nodes) || !ap_motors_init(&_motors)) {
         return false;
     }
     ap_motors_configure(&_motors, _front.command_mode(), _front.command_scale(), ids, count);
@@ -631,6 +834,18 @@ enum ap_vesc_answer AP_VESCCAN_Driver::release_pack(uint8_t &id)
 {
     WITH_SEMAPHORE(_sem);
     return ap_vesc_answer(ap_vesc_release(&_vesc, &id, AP_HAL::millis()));
+}
+
+enum ap_winch_answer AP_VESCCAN_Driver::winch_command(uint8_t action, float length, float rate)
+{
+    WITH_SEMAPHORE(_sem);
+    return ap_winch_answer(ap_winch_command(&_vesc, action, length, rate, AP_HAL::millis()));
+}
+
+bool AP_VESCCAN_Driver::winch(ap_winch &w)
+{
+    WITH_SEMAPHORE(_sem);
+    return ap_winch_get(&_vesc, AP_HAL::millis(), &w);
 }
 
 AP_VESCCAN *AP_VESCCAN::_singleton;

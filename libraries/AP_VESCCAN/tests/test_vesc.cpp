@@ -280,6 +280,58 @@ TEST(VESC, release_of_a_pack_needs_two_frames_and_another_pack)
     EXPECT_FALSE(ap_vesc_next_frame(&v, 1130, &f));
 }
 
+TEST(VESC, winch_moves_only_with_a_command)
+{
+    static ap_vesc v;
+    const uint8_t id = 10;
+    ASSERT_TRUE(ap_vesc_init(&v, &id, 1));
+    ap_vesc_limits l {};
+    l.winch = { 1000, 40, 60, 1, 15, id };
+    ap_vesc_check c;
+    ap_vesc_frame f;
+    ap_winch w;
+    EXPECT_FALSE(ap_winch_get(&v, 1000, &w));
+    ap_vesc_tick(&v, &l, 1000);
+    EXPECT_FALSE(ap_vesc_may_arm(&v, &l, 1000, &c));
+    EXPECT_EQ(c.refusal, AP_VESC_REFUSE_MOTOR_SILENT);
+    EXPECT_TRUE(receive(v, 0x90A, bytes(8), 1000));
+    EXPECT_FALSE(ap_vesc_may_arm(&v, &l, 1000, &c));
+    EXPECT_EQ(c.refusal, AP_VESC_REFUSE_WINCH_SILENT);
+    EXPECT_EQ(ap_winch_command(&v, 6, 0, 0, 1000), AP_WINCH_SILENT);
+    // 5 m of line are out, 56 V
+    EXPECT_TRUE(receive(v, 0x1B0A, { 0, 0, 0x13, 0x88, 0x02, 0x30, 0, 0 }, 1000));
+    EXPECT_TRUE(ap_vesc_may_arm(&v, &l, 1000, &c));
+    ASSERT_TRUE(ap_winch_get(&v, 1000, &w));
+    EXPECT_FLOAT_EQ(w.length, 5);
+    EXPECT_FLOAT_EQ(w.v_in, 56);
+    EXPECT_EQ(w.state, AP_WINCH_OFF);
+    EXPECT_TRUE(w.healthy);
+    // the question for the fault code, and nothing for the winch
+    ASSERT_TRUE(ap_vesc_next_frame(&v, 1010, &f));
+    EXPECT_EQ(f.eid, 0x80AU);
+    EXPECT_FALSE(ap_vesc_next_frame(&v, 1100, &f));
+
+    EXPECT_EQ(ap_winch_command(&v, 1, 11, 0, 1100), AP_WINCH_TOO_LONG);
+    EXPECT_EQ(ap_winch_command(&v, 1, nanf(""), 0, 1100), AP_WINCH_WRONG);
+    EXPECT_EQ(ap_winch_command(&v, 6, nanf(""), nanf(""), 1100), AP_WINCH_STARTED);
+    EXPECT_EQ(ap_winch_command(&v, 1, 8, 0.5, 1100), AP_WINCH_STARTED);
+    // the limits of the current, -40 A to 40 A, then 0.5 m/s
+    ASSERT_TRUE(ap_vesc_next_frame(&v, 1110, &f));
+    EXPECT_EQ(f.eid, 0x150AU);
+    EXPECT_EQ(payload(f), bytes({ 0xFF, 0xFF, 0x63, 0xC0, 0x00, 0x00, 0x9C, 0x40 }));
+    ASSERT_TRUE(ap_vesc_next_frame(&v, 1120, &f));
+    EXPECT_EQ(f.eid, 0x30AU);
+    EXPECT_EQ(payload(f), bytes({ 0x00, 0x00, 0x13, 0x88 }));
+    // the main loop stopped: hold with 60 A
+    ASSERT_TRUE(ap_vesc_next_frame(&v, 1500, &f));
+    EXPECT_EQ(f.eid, 0x150AU);
+    ASSERT_TRUE(ap_vesc_next_frame(&v, 1510, &f));
+    EXPECT_EQ(f.eid, 0xC0AU);
+    EXPECT_EQ(payload(f), bytes({ 0x00, 0x00, 0xEA, 0x60 }));
+    EXPECT_EQ(ap_winch_command(nullptr, 6, 0, 0, 0), AP_WINCH_NONE);
+    EXPECT_FALSE(ap_winch_get(&v, 1500, nullptr));
+}
+
 TEST(VESC, random_frames)
 {
     static ap_vesc v;
@@ -292,6 +344,7 @@ TEST(VESC, random_frames)
     l.slots = 8;
     l.armed = true;
     l.power = 1000;
+    l.winch = { 1000, 40, 60, 1, 15, 3 };
     for (uint32_t i=0; i<1000000; i++) {
         uint8_t data[8];
         for (auto &b : data) {
@@ -322,9 +375,21 @@ TEST(VESC, random_frames)
         ap_vesc_may_arm(&v, &l, i, &c);
         uint8_t id = random() % 130;
         ap_vesc_release(&v, &id, i);
+        float numbers[2];
+        for (auto &number : numbers) {
+            // also NaN and infinity, but not a NaN that is a trap in SITL
+            uint32_t bits = uint32_t(random()) << 1;
+            bits |= (bits & 0x7F800000) == 0x7F800000 ? 0x00400000 : 0;
+            memcpy(&number, &bits, sizeof(number));
+        }
+        ap_winch_command(&v, random() % 8, numbers[0], numbers[1], i);
+        ap_winch w;
+        if (ap_winch_get(&v, i, &w)) {
+            ASSERT_TRUE(isfinite(w.length) && isfinite(w.speed));
+        }
         ap_vesc_event e;
         while (ap_vesc_next_event(&v, &e)) {
-            ASSERT_LE(e.what, AP_VESC_MOTOR_FAULT_GONE);
+            ASSERT_LE(e.what, AP_VESC_WINCH_STOPPED);
         }
     }
 }

@@ -24,6 +24,7 @@
 #include <AP_CANManager/AP_CANSensor.h>
 #include <AP_ESC_Telem/AP_ESC_Telem_Backend.h>
 #include <AP_Rust/vesc-core-c/ap_vesc.h>
+#include <GCS_MAVLink/GCS_MAVLink.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Param/AP_Param.h>
 #include <atomic>
@@ -58,6 +59,9 @@ public:
 
     // id 0 is the pack with the lowest charge. Writes the ID of the pack
     enum ap_vesc_answer release_pack(uint8_t &id);
+
+    enum ap_winch_answer winch_command(uint8_t action, float length, float rate);
+    bool winch(ap_winch &w);
 
     enum ap_motors_who sender() const { return ap_motors_who(_sender.load()); }
 
@@ -98,6 +102,8 @@ public:
     // motors, n is from 0. The number of the motors does not change after init()
     uint8_t num_motors() const { return _num_motors; }
     uint8_t motor_id(uint8_t n) const { return _first_id + n; }
+    // CAN ID of the winch, 0 = none
+    uint8_t winch_id() const { return _winch_id; }
     uint8_t motor_channel(uint8_t n) const { return _channel[n]; }
     uint8_t pole_pairs() const { return MAX(_poles.get() / 2, 1); }
     uint16_t rate_hz() const { return constrain_int16(_rate_hz, 50, 400); }
@@ -132,6 +138,11 @@ public:
     // param1 and param2 are possible values for release_pack(). Gives the number of the wrong one, or 0
     static uint8_t check_release_params(float param1, float param2);
 
+    // MAV_CMD_DO_WINCH, from a ground station or a mission. length in m and
+    // rate in m/s are positive for more line
+    bool winch_command(float action, float length, float rate);
+    void send_winch_status(const class GCS_MAVLINK &link) const;
+
 private:
     static AP_VESCCAN *_singleton;
 
@@ -142,7 +153,10 @@ private:
     float throttle(uint8_t channel) const;
     ap_vesc_limits limits() const;
     void show_event(const ap_vesc_event &event) const;
+    void show_winch(MAV_SEVERITY severity, const char *text) const;
+    bool winch(ap_winch &w) const { auto *d = _driver.load(); return _winch_id != 0 && d != nullptr && d->winch(w); }
     void battery_name(uint8_t slot, char *buf, uint8_t len) const;
+    void controller_name(uint8_t n, uint8_t id, char *buf, uint8_t len) const;
 #if HAL_LOGGING_ENABLED
     void write_log();
 #endif
@@ -157,11 +171,18 @@ private:
     AP_Int8 _options;
     AP_Int8 _min_packs;
     AP_Float _low_power;
+    AP_Int8 _winch_can_id;
+    AP_Float _winch_steps;
+    AP_Float _winch_amps;
+    AP_Float _winch_hold;
+    AP_Float _winch_speed;
+    AP_Float _winch_length;
 
     static const uint8_t MAX_MOTORS = 12;
     uint8_t _num_motors;
     uint8_t _first_id;
     uint8_t _channel[MAX_MOTORS];
+    uint8_t _winch_id;
     static const uint8_t MAX_SLOTS = 8;
     uint8_t _num_slots;
     uint8_t _slot_instance[MAX_SLOTS];  // battery monitor of each slot
