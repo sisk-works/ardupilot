@@ -1,14 +1,14 @@
-#NOTE: Electric fixed wing with two VESC motor controllers and battery packs that are swapped in flight
+#NOTE: Electric fixed wing with two VESC motor controllers, a winch, and battery packs that are swapped in flight
 # Autopilot Pixhawk 6C, firmware with libraries/AP_VESCCAN (see the README there). For ArduPlane.
 # EST = estimate. Measure or tune it on the aircraft. Not here: trims and directions of the servos, tuning,
 # position of the antennas, calibrations.
 
-# CAN 1: VESC motor controllers and battery packs
+# CAN 1: VESC motor controllers, winch and battery packs
 CAN_P1_DRIVER,1             # CAN port 1 has its own driver, because VESC frames and DroneCAN can not share a bus
 CAN_P1_BITRATE,500000       # bit rate of the VESCs and the packs
 CAN_D1_PROTOCOL,15          # 15 is VESC
 
-# CAN 2: DroneCAN with servos, GNSS receiver with compass, airspeed sensor
+# CAN 2: DroneCAN with servos, GNSS receiver with compass, airspeed sensor, power board with the backup battery
 CAN_P2_DRIVER,2             # CAN port 2 has the second driver
 CAN_P2_BITRATE,1000000      # DroneCAN standard
 CAN_D2_PROTOCOL,1           # 1 is DroneCAN
@@ -34,6 +34,14 @@ VESC_MODE,0                 # duty cycle: no limit in the autopilot, the VESC ha
 VESC_RATE,100               # Hz, 2 motors use 5 % of the bus
 VESC_POLES,14               # EST, magnet poles of the motor, for the speed in the telemetry
 
+# winch that picks up the packs. The aircraft does not arm before the three values with 0 are set
+VESC_WN_ID,10               # CAN ID of its VESC. 0 is no winch
+VESC_WN_STEPS,0             # for 1 m of line: 3 x motor poles x gear ratio / circumference of the reel in m
+VESC_WN_AMPS,0              # A, motor current for about 170 N at the line: 134 N seat a pack, the clutch slips at 200 N
+VESC_WN_HOLD,0              # A, motor current for more than 200 N, so that the clutch slips and not the motor
+VESC_WN_SPEED,1             # m/s
+VESC_WN_LENGTH,15           # m, EST, 12 m for a pickup and some more for the slip of the clutch
+
 # battery packs. No parameter has the ID of a pack
 BATT_MONITOR,33             # battery 1 is the total of all packs, it has the failsafes
 BATT2_MONITOR,34            # one pack, the first free one. Three bays need three of these
@@ -52,6 +60,16 @@ BATT_FS_CRT_ACT,2           # go to the landing sequence: critical charge, or no
 VESC_PACKS,2                # two packs must carry the bus before takeoff, then one can fail
 VESC_PWR_LOW,1500           # W, EST, more than cruise needs and less than one pack gives, so a swap is no failsafe
 VESC_OPTIONS,1              # permits a pack release in flight. It is still refused when no other pack carries the bus
+
+# backup battery of the electronics, 4 lithium-ion cells in series. The power board reports it on CAN 2. No failsafe
+BATT5_MONITOR,8             # DroneCAN BatteryInfo
+BATT5_SERIAL_NUM,9          # battery_id in the message, so no other battery is read here
+BATT5_CAPACITY,2800         # mAh
+BATT5_ARM_VOLT,15           # V, EST, about half full. No arming below it or when the board is silent
+BATT5_LOW_VOLT,13           # V, EST, message only
+BATT5_LOW_TIMER,10          # s
+BATT5_FS_LOW_ACT,0          # no action
+BATT5_FS_CRT_ACT,0          # no action
 
 # no analog power monitor: the values above replace the default of the board (4, analog)
 
@@ -76,9 +94,28 @@ SERIAL2_PROTOCOL,2          # MAVLink 2
 SERIAL2_BAUD,115            # 115200, setting of the module
 BRD_SER2_RTSCTS,1           # RTS and CTS are connected
 
-# TELEM3: companion computer. It must not have the system ID of the ground station (MAV_GCS_SYSID)
+# TELEM3: companion computer (this port is MAV4). It must use the system ID of the aircraft
 SERIAL5_PROTOCOL,2          # MAVLink 2
 SERIAL5_BAUD,921            # 921600, this port has no flow control
+MAV4_OPTIONS,32             # it can only ask for roll, height, telemetry, and AUTO or GUIDED. All other messages are refused
+SCHED_LOOP_RATE,100         # Hz, for ATTITUDE at 50 Hz
+GUIDED_TIMEOUT,1            # s, then a roll request is too old
+
+# GPS2: rangefinder that looks down
+SERIAL4_PROTOCOL,9          # rangefinder
+SERIAL4_BAUD,115            # 115200
+RNGFND1_TYPE,27             # Benewake TF03
+RNGFND1_ORIENT,25           # down
+RNGFND1_MIN,0.1             # m
+RNGFND1_MAX,80              # m, on a bright surface in the sun. 30 m on a dark one
+RNGFND_LANDING,1            # also for the flare
+
+# go-around from a pickup that the companion computer flies in GUIDED
+GUIDED_GA_TAG,100           # the mission needs JUMP_TAG 100 where the go-around starts. Without it the aircraft returns
+GUIDED_GA_BELOW,25          # m, the checks start here. It must be less than the range of the rangefinder
+GUIDED_GA_MIN,8             # m, the approach is at 12 m
+GUIDED_GA_TIME,0.7          # s without a roll request, less than GUIDED_TIMEOUT
+FENCE_ACTION,1              # return. With 6 or 7 the aircraft stays in GUIDED
 
 # GNSS receivers on two different ways, and airspeed
 GPS1_TYPE,9                 # DroneCAN, CAN 2
