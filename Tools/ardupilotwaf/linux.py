@@ -13,6 +13,7 @@ import traceback
 import boards
 
 import hal_common
+import rust
 
 from waflib.TaskGen import after_method
 from waflib.TaskGen import feature
@@ -21,26 +22,10 @@ sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), '../..
 import linux_hwdef  # noqa: E402
 
 
-# cargo target for each toolchain, None is the build machine
-RUST_TARGETS = {
-    'native': None,
-    'aarch64-linux-gnu': 'aarch64-unknown-linux-gnu',
-    'arm-linux-gnueabihf': 'arm-unknown-linux-gnueabihf',
-}
-
-
 @feature('linux_ap_program')
 @after_method('process_source')
 def linux_firmware(self):
     pass
-
-
-@feature('linux_ap_program')
-@after_method('apply_link')
-def linux_link_rust(self):
-    '''link the object file of libraries/AP_Rust'''
-    if self.env.AP_LINUX_RUST:
-        self.link_task.set_inputs(self.bld.bldnode.find_or_declare('rust/ap_linux_rust.o'))
 
 
 def configure(cfg):
@@ -70,61 +55,8 @@ def configure(cfg):
         cfg.fatal("Failed to process hwdef.dat")
     hal_common.process_hwdef_results(cfg, hwdef_obj)
 
-    if cfg.options.enable_linux_rust:
-        env.AP_LINUX_RUST = 1
-    if env.AP_LINUX_RUST:
-        configure_rust(cfg)
-
-
-def configure_rust(cfg):
-    '''find cargo and the target of the board'''
-    env = cfg.env
-    cfg.find_program('cargo', var='CARGO')
-    toolchain = cfg.options.toolchain or env.TOOLCHAIN or 'arm-linux-gnueabihf'
-    if toolchain not in RUST_TARGETS:
-        cfg.fatal("No Rust target for toolchain %s" % toolchain)
-    target = RUST_TARGETS[toolchain]
-    env.AP_LINUX_RUST_ARGS = ['--target', target] if target else []
-    env.AP_LINUX_RUST_LIB = '%srelease/libap_linux_rust.a' % (target + '/' if target else '')
-    env.append_value('DEFINES', 'AP_LINUX_RUST_ENABLED=1')
-
-
-def build(bld):
-    '''build libraries/AP_Rust'''
-    if not bld.env.AP_LINUX_RUST:
-        return
-    workspace = bld.srcnode.find_dir('libraries/AP_Rust')
-    target_dir = bld.bldnode.make_node('rust').abspath()
-    lib = os.path.join(target_dir, bld.env.AP_LINUX_RUST_LIB)
-    cmd = bld.env.CARGO + [
-        'build', '--release', '--locked', '--offline', '--quiet', '--package', 'ap-linux-rust',
-        '--manifest-path', workspace.find_node('Cargo.toml').abspath(),
-        '--target-dir', target_dir,
-    ] + bld.env.AP_LINUX_RUST_ARGS
-
-    def cargo(task):
-        ret = task.exec_command(cmd)
-        if ret != 0:
-            return ret
-        # The library also has the Rust versions of sqrtf(), fmodf() and more.
-        # The linker would use them in place of the C library, so take our
-        # object file only.
-        objects = [name for name in bld.cmd_and_log(bld.env.AR + ['t', lib], quiet=True).split()
-                   if name.startswith('ap_linux_rust-')]
-        if len(objects) != 1:
-            bld.fatal("%s must have one object file, but has %s" % (lib, objects))
-        with open(task.outputs[0].abspath(), 'wb') as f:
-            return task.exec_command(bld.env.AR + ['p', lib, objects[0]], stdout=f)
-
-    bld(
-        rule=cargo,
-        name='ap_linux_rust',
-        group='dynamic_sources',
-        source=workspace.ant_glob('**/*.rs **/*.toml Cargo.lock'),
-        target='rust/ap_linux_rust.o',
-        vars=['CARGO', 'AP_LINUX_RUST_ARGS'],
-        color='CYAN',
-    )
+    if cfg.options.enable_linux_rust or env.AP_LINUX_RUST:
+        rust.setup(cfg, cfg.options.toolchain or env.TOOLCHAIN or 'arm-linux-gnueabihf', linux=True)
 
 
 def generate_hwdef_h(env):

@@ -13,6 +13,7 @@ import traceback
 import boards
 
 import hal_common
+import rust
 
 from waflib.TaskGen import after_method
 from waflib.TaskGen import feature
@@ -53,6 +54,7 @@ def configure(cfg):
         traceback.print_exc()
         cfg.fatal("Failed to process hwdef.dat")
     hal_common.process_hwdef_results(cfg, hwdef_obj)
+    rust.setup_sitl(cfg)
 
 
 def generate_hwdef_h(env):

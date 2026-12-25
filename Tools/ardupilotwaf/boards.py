@@ -707,6 +707,8 @@ class Board:
     def build(self, bld):
         if bld.env.PICOLIBC:
             bld.load('picolibc')
+        if bld.env.AP_RUST_CRATE:
+            bld.load('rust')
         git_hash_ext = bld.git_head_hash(short=True, hash_abbrev=16)
         bld.ap_version_append_str('GIT_VERSION', bld.git_head_hash(short=True), "abcdef")
         bld.ap_version_append_str('GIT_VERSION_EXTENDED', git_hash_ext, "0123456789abcdef")

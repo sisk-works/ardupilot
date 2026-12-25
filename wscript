@@ -348,6 +348,15 @@ configuration in order to save typing.
         default=False,
         help="Enable the Rust code of the Linux HAL. This needs cargo.")
 
+    g.add_option('--enable-vesc-rust', action='store_true',
+        default=False,
+        help="Enable the driver for VESC motor controllers and battery packs. This needs cargo. "
+             "SITL has the driver when cargo is there.")
+
+    g.add_option('--disable-vesc-rust', action='store_true',
+        default=False,
+        help="Disable the driver for VESC motor controllers and battery packs")
+
     g.add_option('--disable-libiio', action='store_true',
         default=False,
         help="Don't use libiio even if supported by board and dependencies available")

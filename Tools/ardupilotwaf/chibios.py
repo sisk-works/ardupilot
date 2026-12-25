@@ -20,6 +20,7 @@ import subprocess
 import traceback
 
 import hal_common
+import rust
 
 # sys.path already set up at the top of boards.py
 import chibios_hwdef
@@ -773,6 +774,7 @@ def configure(cfg):
         setup_canperiph_build(cfg)
     if env.HAL_NUM_CAN_IFACES and env.AP_PERIPH and int(env.HAL_NUM_CAN_IFACES)>1 and not env.BOOTLOADER:
         env.DEFINES += [ 'CANARD_MULTI_IFACE=1' ]
+    rust.setup_vesc(cfg, 'arm-none-eabi')
     setup_optimization(cfg.env)
 
 def get_build_option_value(env, name):
