@@ -17663,7 +17663,9 @@ return update, 200
             bus.command("remove", id)
         text("Pack 101: lost")
         text("Pack 102: lost")
-        text("No pack carries the bus")
+        text("Packs silent, bus has 56.0 V: motors work")
+        bus.command("motor-off", 1)
+        text("No pack carries the bus, voltage not known")
         self.disarm_vehicle(force=True)
 
         self.start_subtest("The log has the ID of the pack in each battery")
@@ -17679,6 +17681,187 @@ return update, 200
 
         self.start_subtest("No frame of the bus is lost")
         self.assert_no_lost_can_frames(0)
+
+    def VESCPowerLoss(self):
+        '''a bus of the motors that is dead, or that has a cut CAN cable'''
+        bus = vesc_bus.Process()
+        try:
+            self.fly_vesc_power_loss(bus)
+        finally:
+            bus.close()
+
+    def setup_vesc_bus(self, bus, parameters):
+        '''two packs of 44 V, and a battery monitor for the voltage of the bus'''
+        self.set_parameters({
+            "CAN_P1_DRIVER": 1,
+            "CAN_D1_PROTOCOL": 15,
+            "VESC_BM": 1 << 2,          # the throttle is servo 3
+            "VESC_PACKS": 2,
+            "VESC_PWR_LOW": 1000,
+            "BATT_MONITOR": 33,         # sum of the packs
+            "BATT2_MONITOR": 34,        # the next pack that comes
+            "BATT3_MONITOR": 34,
+            "BATT4_MONITOR": 3,         # voltage of the bus at an analog pin
+            "BATT_FS_LOW_ACT": 1,       # RTL
+            "SIM_ESC_TELEM": 0,         # the telemetry comes from the bus
+        })
+        self.customise_SITL_commandline(["--sim-periph-lockstep"])
+        self.set_parameters({
+            "BATT4_VOLT_PIN": 13,
+            "BATT4_VOLT_MULT": 10.1 * 44 / 12.6,        # the battery of the simulation has 12.6 V at most
+            "VESC_BUS_BATT": 4,
+        })
+        self.set_parameters(parameters)
+        self.reboot_sitl()
+        self.context_collect('STATUSTEXT')
+        bus.command("volts", 44)
+        bus.command("motor", 1)
+        for id in 101, 102:
+            bus.command("pack", id, 1000 + id, 0.9)
+            self.wait_statustext("Pack %u: is battery %u" % (id, id - 99), check_context=True)
+
+    def set_bus_volts(self, bus, volts):
+        '''voltage of the bus for the motor controllers, the packs and the analog pin'''
+        bus.command("volts", volts)
+        self.set_parameter("SIM_BATT_VOLTAGE", volts * 12.6 / 44)
+
+    def fly_vesc_power_loss(self, bus):
+        '''the test VESCPowerLoss with a running simulation of the bus'''
+        self.setup_vesc_bus(bus, {
+            "LAND_DISARMDELAY": 15,
+            "SIM_BATT_VOLTAGE": 5,
+        })
+
+        def text(t, timeout=10):
+            self.wait_statustext(t, check_context=True, timeout=timeout)
+
+        def refused(t):
+            self.assert_prearm_failure(t, other_prearm_failures_fatal=False)
+
+        def quiet(seconds, *words):
+            '''nothing comes in this time, and the mode is the same'''
+            mode = self.mav.flightmode
+            self.context_clear_collection('STATUSTEXT')
+            self.delay_sim_time(seconds, "a failsafe that must not come")
+            bad = [m.text for m in self.context_collection('STATUSTEXT') if any(w in m.text for w in words)]
+            if bad:
+                raise NotAchievedException("Got %s" % str(bad))
+            self.assert_mode_is(mode)
+
+        def thrust(want):
+            '''the PWM output has a throttle, or it has none'''
+            value, comparator = (1150, operator.gt) if want else (1000, operator.eq)
+            self.wait_servo_channel_value(3, value, timeout=10, comparator=comparator)
+
+        def new_flight_mode():
+            self.context_clear_collection('STATUSTEXT')
+            self.change_mode('LOITER')
+
+        self.start_subtest("Pre-arm checks")
+        refused("VESC: set VESC_BUS_MIN")
+        self.set_parameter("VESC_BUS_MIN", 35)
+        refused("VESC: battery 4 has 17.5 V, not the bus")
+        self.set_bus_volts(bus, 44)
+        for id in 101, 102:
+            bus.command("set", id, "mute", 1)
+        refused("VESC: packs send no voltage")
+        for id in 101, 102:
+            bus.command("set", id, "mute", 0)
+
+        self.start_subtest("Packs without a voltage are not packs without power")
+        self.takeoff(alt=120, mode='TAKEOFF', timeout=90)
+        self.change_mode('LOITER')
+        for id in 101, 102:
+            bus.command("set", id, "mute", 1)
+        quiet(8, "only give", "Battery")
+        total = self.assert_receive_message('BATTERY_STATUS', condition="BATTERY_STATUS.id==0")
+        if not 43000 < total.voltages[0] < 44100:
+            raise NotAchievedException("Bad voltage of the bus: %s" % str(total))
+        for id in 101, 102:
+            bus.command("set", id, "mute", 0)
+
+        self.start_subtest("Only the motor controllers are silent")
+        self.context_clear_collection('STATUSTEXT')
+        bus.command("motor-off", 1)
+        text("VESC: motor 1 (ID 1) is silent")
+        text("Motors silent on CAN: they obey the PWM")
+        quiet(5, "bus", "Battery")
+        thrust(True)
+        bus.command("motor", 1)
+
+        self.start_subtest("Only the packs are silent")
+        new_flight_mode()
+        for id in 101, 102:
+            bus.command("remove", id)
+        text("Packs silent, bus has 4")
+        self.wait_mode('RTL')
+        thrust(True)
+        for id in 101, 102:
+            bus.command("pack", id, 1000 + id, 0.9)
+        text("Packs carry the bus again")
+
+        self.start_subtest("The CAN cable is cut")
+        new_flight_mode()
+        bus.command("cut", 1)
+        text("CAN cut, bus has 4")
+        self.wait_mode('RTL')
+        thrust(True)
+        bus.command("cut", 0)
+        text("Packs carry the bus again")
+
+        self.start_subtest("The bus is dead, and it comes back in flight")
+        new_flight_mode()
+        self.set_bus_volts(bus, 5)
+        bus.command("cut", 1)
+        text("No pack carries the bus: no thrust")
+        thrust(False)
+        self.delay_sim_time(3, "some glide")
+        thrust(False)
+        self.set_bus_volts(bus, 44)
+        bus.command("cut", 0)
+        text("Bus has power, motors on")
+        self.change_mode('LOITER')
+        thrust(True)
+
+        self.start_subtest("A turning motor feeds its controller, but the bus is dead")
+        self.wait_altitude(80, 140, timeout=60, relative=True)
+        new_flight_mode()
+        self.set_bus_volts(bus, 16)
+        for id in 101, 102:
+            bus.command("remove", id)
+        text("No pack carries the bus: no thrust")
+        thrust(False)
+
+        self.start_subtest("No motor turns on the ground, also in MANUAL")
+        self.context_clear_collection('STATUSTEXT')
+        self.change_mode('CRUISE')      # wings level
+        self.set_rc(3, 1700)
+        self.wait_groundspeed(0, 0.5, minimum_duration=2, timeout=120)
+        self.set_bus_volts(bus, 44)
+        bus.command("pack", 103, 1103, 0.9)
+        text("Packs carry the bus again")
+        self.assert_armed()
+        for mode in 'FBWA', 'MANUAL', 'LOITER':
+            self.change_mode(mode)
+            self.delay_sim_time(1, "a motor that must not turn")
+            thrust(False)
+            if bus.status()['motors']['1']['duty'] != 0:
+                raise NotAchievedException("The motor turns: %s" % str(bus.status()))
+
+        self.start_subtest("Disarm after the landing without power")
+        text("Landed without power, disarmed", timeout=30)
+        self.wait_disarmed()
+        self.set_rc(3, 1000)
+
+        self.start_subtest("A new arm command starts the motor again")
+        bus.command("pack", 104, 1104, 0.9)
+        self.change_mode('MANUAL')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.set_rc(3, 1700)
+        thrust(True)
+        self.set_rc(3, 1000)
+        self.disarm_vehicle(force=True)
 
     def VESCWinch(self):
         '''a winch with a VESC motor controller'''
@@ -18520,6 +18703,7 @@ return update, 200
             self.UTMGlobalPositionWaypoint,
             self.PPPPeriph,
             self.VESCBus,
+            self.VESCPowerLoss,
             self.VESCWinch,
             self.BackupBattery,
             self.CompanionPort,

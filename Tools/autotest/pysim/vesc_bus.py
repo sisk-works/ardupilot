@@ -8,9 +8,13 @@ SITL waits for it. Commands come as lines on the standard input:
 
   pack ID SERIAL [SOC]      a pack goes into its dock and then carries the bus
   remove ID                 the pack is gone, without a word
-  set ID KEY VALUE          soc (0 to 1), max (A), fault (0 or 1), deaf (0 or 1)
+  set ID KEY VALUE          soc (0 to 1), max (A), fault (0 or 1), deaf (0 or 1), mute (1: it sends no voltage)
+  volts VOLT                voltage of the bus
+  cut 0|1                   the CAN cable between the autopilot and all nodes is cut
   motor ID                  a motor controller has power
   motor-off ID
+  motor-stop ID 0|1         the motor gives no torque, the air turns the propeller
+  motor-speed ID 0|1        the controller reports the speed. 0: it reports zero
   motor-fault ID CODE
   winch ID STEPS            the motor controller of a winch has power, the line is in
   winch-snag METRES         the line does not come in more than this. "none" removes it
@@ -76,6 +80,7 @@ class Pack:
         self.age_ms = 0
         self.fault = False
         self.deaf = False
+        self.mute = False
         self.amps = 0.0
 
     def step(self):
@@ -101,7 +106,7 @@ class Pack:
         '''voltage of the cells'''
         return CELLS * (3.3 + 0.9 * self.soc)
 
-    def frames(self, ms):
+    def frames(self, ms, volts):
         '''frames of this millisecond'''
         if ms % 10 == self.id % 10:
             state = self.state | (0x80 if self.state in (LEAVE, RELEASED) else 0)
@@ -110,7 +115,8 @@ class Pack:
             yield SHARE, struct.pack('>hH', round(amps * 100), round(self.max * 100)) + serial + bytes([state])
         if ms % 200 == self.id:
             cell = round(1000 * self.volts() / CELLS)
-            yield V_TOT, struct.pack('>ff', self.volts(), 56.0)
+            if not self.mute:
+                yield V_TOT, struct.pack('>ff', self.volts(), volts)
             yield I_IN, struct.pack('>ff', self.amps, self.amps)
             yield SOC_SOH_TEMP_STAT, struct.pack('>hhBBbB', cell, cell, round(self.soc * 255), 255, 30, 0)
             for first in range(0, CELLS, 3):
@@ -121,11 +127,15 @@ class Pack:
 class Motor:
     '''a motor controller'''
     COMMANDS = SET_DUTY, SET_CURRENT, SET_CURRENT_REL
+    WIND = 0.45             # speed of a propeller that the air turns, part of the full speed
 
     def __init__(self, id):
         self.id = id
         self.fault = 0
         self.duty = 0.0
+        self.speed = 0.0        # part of the full speed
+        self.stopped = False
+        self.has_speed = True
         self.age_ms = 0
         self.commands = 0
 
@@ -134,6 +144,8 @@ class Motor:
         self.age_ms += 1
         if self.age_ms > 500:
             self.duty = 0.0
+        want = self.WIND if self.stopped else 0.2 + 0.8 * self.duty if self.duty else 0.0
+        self.speed += (want - self.speed) / (100 if want > self.speed else 300)
 
     def on_command(self, command, data):
         '''each command has one number'''
@@ -144,19 +156,22 @@ class Motor:
 
     def amps(self):
         '''current from the battery'''
-        return 60 * abs(self.duty)
+        return 0.0 if self.stopped else 60 * abs(self.duty)
 
-    def frames(self, ms):
+    def frames(self, ms, volts):
         '''frames of this millisecond'''
         if ms % 20 == self.id % 20:
-            yield STATUS, struct.pack('>ihh', round(70000 * self.duty), round(10 * self.amps()), round(1000 * self.duty))
+            erpm = round(70000 * self.speed) if self.has_speed else 0
+            # a controller that is off reports the voltage of the turning motor
+            duty = self.speed if self.stopped else self.duty
+            yield STATUS, struct.pack('>ihh', erpm, round(10 * self.amps()), round(1000 * duty))
             yield STATUS_4, struct.pack('>hhhh', 415, 523, round(10 * self.amps()), 0)
-            yield STATUS_5, struct.pack('>ihh', 0, 560, 0)
+            yield STATUS_5, struct.pack('>ihh', 0, round(10 * volts), 0)
 
 
 class Winch(Motor):
     '''a motor controller with a reel. line is in m, positive is out'''
-    COMMANDS = SET_RPM, SET_HANDBRAKE, CURRENT_LIMITS
+    COMMANDS = SET_RPM, SET_HANDBRAKE, CURRENT_LIMITS, SET_CURRENT
     TIMEOUT_MS = 1000       # setting of the controller: then it brakes
     NEWTON_FOR_AMP = 4
     PACK_LINE = 2.0
@@ -172,6 +187,7 @@ class Winch(Motor):
         self.top_speed = 0.0
         self.snag = None
         self.catch = None
+        self.free = False       # the last command was zero current
 
     def step(self):
         '''one millisecond'''
@@ -206,6 +222,7 @@ class Winch(Motor):
             self.limit = struct.unpack('>ii', data)[1] / 1000
             return
         value, = struct.unpack('>i', data)
+        self.free = command == SET_CURRENT and value == 0
         self.want = value / self.steps / 10 if command == SET_RPM else 0.0
         self.age_ms = 0
         self.commands += 1
@@ -214,14 +231,14 @@ class Winch(Motor):
         '''current from the battery'''
         return 0.75 * abs(self.speed)
 
-    def frames(self, ms):
+    def frames(self, ms, volts):
         '''frames of this millisecond'''
         if ms % 20 == self.id % 20:
             stalled = self.want != 0 and self.speed == 0
             amps = self.limit if stalled else 10
             yield STATUS, struct.pack('>ihh', round(self.speed * self.steps * 10), round(10 * amps), 0)
             yield STATUS_4, struct.pack('>hhhh', 300, 350, round(10 * self.amps()), 0)
-            yield STATUS_5, struct.pack('>ihh', round(self.line * self.steps), 560, 0)
+            yield STATUS_5, struct.pack('>ihh', round(self.line * self.steps), round(10 * volts), 0)
 
 
 def battery_info(volt, transfer):
@@ -244,6 +261,8 @@ class Bus:
         self.motors = {}
         self.winch = None
         self.backup = None      # V
+        self.volts = 56.0
+        self.cut = False
         self.ms = None
         self.wrong = 0
         interface = os.environ.get('SITL_MULTICAST_IF_ADDR') or '0.0.0.0'
@@ -273,6 +292,8 @@ class Bus:
 
     def send(self, command, id, data):
         '''one CAN frame'''
+        if self.cut:
+            return
         self.send_to(self.can_address, command << 8 | id, data)
 
     def send_to(self, address, eid, data):
@@ -287,7 +308,7 @@ class Bus:
                 packet, source = self.can_rx.recvfrom(100)
             except BlockingIOError:
                 return
-            if source[1] == self.port:
+            if source[1] == self.port or self.cut:
                 continue
             magic, crc, _, eid = struct.unpack('<HHHI', packet[:10])
             if magic != MAGIC or crc != crc16(packet[4:]) or not eid & EXTENDED:
@@ -322,7 +343,7 @@ class Bus:
         for p in self.packs.values():
             p.amps = amps / len(sharing) if p in sharing else 0
         for node in nodes:
-            for command, data in node.frames(self.ms):
+            for command, data in node.frames(self.ms, self.volts):
                 self.send(command, node.id, data)
         if self.backup is not None and self.ms % 500 == 0:
             for data in battery_info(self.backup, self.ms // 500):
@@ -355,8 +376,16 @@ class Bus:
             self.packs.pop(id)
         elif name == 'set' and args[1] in ('soc', 'max'):
             setattr(self.packs[id], args[1], float(args[2]))
-        elif name == 'set' and args[1] in ('fault', 'deaf'):
+        elif name == 'set' and args[1] in ('fault', 'deaf', 'mute'):
             setattr(self.packs[id], args[1], args[2] != '0')
+        elif name == 'volts':
+            self.volts = float(args[0])
+        elif name == 'cut':
+            self.cut = args[0] != '0'
+        elif name == 'motor-stop':
+            self.motors[id].stopped = args[1] != '0'
+        elif name == 'motor-speed':
+            self.motors[id].has_speed = args[1] != '0'
         elif name == 'motor':
             self.motors[id] = Motor(id)
         elif name == 'motor-off':
