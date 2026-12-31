@@ -18091,9 +18091,17 @@ return update, 200
         def end_flight():
             for motor in 1, 2:
                 bus.command("motor-stop", motor, 0)
-            self.fly_home_land_and_disarm()
+            # the bank limit stays until the disarm, so the way home can be long
+            self.fly_home_land_and_disarm(timeout=240)
             self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
             self.change_mode('MANUAL')
+
+        self.start_subtest("A motor stops without a pickup: the line had no command, so the clutch stays closed")
+        fly()
+        stop(2, "Right motor stopped")
+        self.delay_sim_time(2, "a release that must not come")
+        line(released=False)
+        end_flight()
 
         self.start_subtest("What is not a stop")
         fly()
@@ -18215,6 +18223,120 @@ return update, 200
         self.wait_mode('RTL', timeout=2)
         self.do_fence_disable()
         end_flight()
+
+    def VESCPackHeat(self):
+        '''battery packs that are too warm'''
+        bus = vesc_bus.Process()
+        try:
+            self.fly_vesc_pack_heat(bus)
+        finally:
+            bus.close()
+
+    def fly_vesc_pack_heat(self, bus):
+        '''the test VESCPackHeat with a running simulation of the bus'''
+        LENGTH, RETRACT = 1, 6
+        bus.command("winch", 10, 1000)
+        self.setup_vesc_bus(bus, {
+            "VESC_BUS_MIN": 35,
+            "VESC_WN_ID": 10,
+            "VESC_WN_STEPS": 1000,
+            "VESC_WN_AMPS": 40,
+            "VESC_WN_HOLD": 60,
+            "VESC_WN_SPEED": 2,
+            "VESC_WN_LENGTH": 15,
+        })
+
+        def text(t, timeout=10):
+            self.wait_statustext(t, check_context=True, timeout=timeout)
+
+        def refused(t):
+            self.assert_prearm_failure(t, other_prearm_failures_fatal=False)
+
+        def temp(celsius, *ids):
+            for id in ids:
+                bus.command("set", id, "temp", celsius)
+
+        def quiet(seconds, *words):
+            '''no text with one of these words, and the mode is the same'''
+            mode = self.mav.flightmode
+            self.delay_sim_time(seconds, "a failsafe that must not come")
+            bad = [m.text for m in self.context_collection('STATUSTEXT') if any(w in m.text for w in words)]
+            if bad:
+                raise NotAchievedException("Got %s" % str(bad))
+            self.assert_mode_is(mode)
+
+        def count(t):
+            return len([m for m in self.context_collection('STATUSTEXT') if t in m.text])
+
+        def winch(action, length=0):
+            self.run_cmd(mavutil.mavlink.MAV_CMD_DO_WINCH, p1=1, p2=action, p3=length)
+
+        self.start_subtest("A warm pack does not take off")
+        bus.command("set", 102, "board", 70)
+        temp(43.5, 102)
+        refused("Pack 102: not ready, cells have 43.5 C")
+        temp(25, 102)
+        bus.command("set", 102, "blind", 1)
+        refused("Pack 102: not ready, no cell data")
+        bus.command("set", 102, "blind", 0)
+
+        self.start_subtest("The check can be skipped, as the other ones of the driver")
+        temp(43.5, 102)
+        self.change_mode('MANUAL')
+        self.delay_sim_time(2, "the new temperature")
+        self.arm_vehicle(force=True)
+        self.disarm_vehicle(force=True)
+
+        self.start_subtest("Packs with 40 C take off")
+        temp(40, 101, 102)
+        self.wait_ready_to_arm()
+        self.context_clear_collection('STATUSTEXT')
+        self.takeoff(alt=80, mode='TAKEOFF')
+        self.change_mode('LOITER')
+
+        self.start_subtest("One hot pack beside a cool one")
+        temp(66, 101)
+        self.delay_sim_time(1, "a change that is too short")
+        temp(64, 101)
+        quiet(5, "hot", "not ready", "warm")
+        temp(66, 101)
+        text("Pack 101: hot, cells have 66.0 C")
+        quiet(10, "All packs")
+
+        self.start_subtest("A warm pack comes in the air")
+        bus.command("pack", 103, 1103, 0.9, 45)
+        text("Pack 103: warm, cells have 45.0 C, fly shorter")
+        quiet(10, "All packs")
+        if bus.status()['packs']['103']['state'] != vesc_bus.SHARING:
+            raise NotAchievedException("The warm pack does not carry the bus")
+
+        self.start_subtest("All packs are hot, and a pickup is under way")
+        winch(LENGTH, 12)
+        self.assert_receive_message('WINCH_STATUS', timeout=15, condition="WINCH_STATUS.line_length>11.8")
+        temp(66, 101, 102, 103)
+        text("All packs hot, cells have 66.0 C: pickup goes on")
+        quiet(20, ": land", "failsafe")
+        bus.command("winch-catch", 104, 1104, 0.9)
+        winch(RETRACT)
+        text("Winch: pack 104 is in the bay", timeout=60)
+        quiet(20, ": land", "failsafe", "104: warm")
+
+        self.start_subtest("The new pack gets hot too")
+        self.delay_sim_time(50, "the end of the last message")
+        self.context_clear_collection('STATUSTEXT')
+        temp(67, 104)
+        text("All packs hot, cells have 67.0 C: land")
+        self.wait_mode('RTL', timeout=2)
+
+        self.start_subtest("The message and the failsafe come one time")
+        self.change_mode('LOITER')
+        temp(64, 104)
+        self.delay_sim_time(5, "a cooler pack")
+        temp(67, 104)
+        quiet(20)
+        if count("All packs hot") != 1:
+            raise NotAchievedException("The message came again")
+        self.fly_home_land_and_disarm()
 
     def VESCOpenThrottle(self):
         '''full throttle for a short time before a pickup'''
@@ -18429,11 +18551,22 @@ return update, 200
         text("Winch: holds, 10.0 m out", timeout=60)
 
         self.start_subtest("The winch pulls a pack into its bay, also when much line slipped through the clutch")
+        # a pack of another bay that is silent for a long time
+        bus.command("pack", 101, 1101, 0.9)
+        text("Pack 101: found")
+        self.delay_sim_time(2, "the pack to carry the bus")
+        bus.command("remove", 101)
+        text("Pack 101: gone", timeout=20)
         bus.command("winch-slip", 7.5)
         bus.command("winch-catch", 104, 1104, 0.9)
         winch(RETRACT)
+        self.delay_sim_time(3, "some line")
+        bus.command("pack", 101, 1101, 0.9)
+        text("Pack 101: found")
         text("Winch: pack 104 is in the bay", timeout=60)
         status(HEALTHY | FULL, 0)
+        if [m.text for m in self.context_collection('STATUSTEXT') if "pack 101 is in the bay" in m.text]:
+            raise NotAchievedException("The pack of another bay ended the movement")
         bad = [m.text for m in self.context_collection('STATUSTEXT') if "stalled" in m.text or "hook is in" in m.text]
         if bad:
             raise NotAchievedException("Wrong end of the movement: %s" % str(bad))
@@ -19162,6 +19295,7 @@ return update, 200
             self.VESCPowerLoss,
             self.VESCGlideLanding,
             self.VESCMotorStop,
+            self.VESCPackHeat,
             self.VESCOpenThrottle,
             self.VESCWinch,
             self.BackupBattery,

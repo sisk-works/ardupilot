@@ -6,9 +6,11 @@ CAN bus of SITL, for the driver AP_VESCCAN
 It runs on the simulation time that SITL sends, and with --sim-periph-lockstep
 SITL waits for it. Commands come as lines on the standard input:
 
-  pack ID SERIAL [SOC]      a pack goes into its dock and then carries the bus
+  pack ID SERIAL [SOC [TEMP]]  a pack goes into its dock and then carries the bus
   remove ID                 the pack is gone, without a word
-  set ID KEY VALUE          soc (0 to 1), max (A), fault (0 or 1), deaf (0 or 1), mute (1: it sends no voltage)
+  set ID KEY VALUE          soc (0 to 1), max (A), fault (0 or 1), deaf (0 or 1), mute (1: it sends no voltage),
+                            temp (C, the warmest cell: above 40 it is not ready, from 65 it is hot), board (C),
+                            blind (1: no cell data, so it is not ready and hot)
   volts VOLT                voltage of the bus
   cut 0|1                   the CAN cable between the autopilot and all nodes is cut
   motor ID                  a motor controller has power
@@ -18,7 +20,8 @@ SITL waits for it. Commands come as lines on the standard input:
   motor-fault ID CODE
   winch ID STEPS            the motor controller of a winch has power, the line is in
   winch-snag METRES         the line does not come in more than this. "none" removes it
-  winch-catch ID SERIAL SOC a pack hangs on the hook, 2 m of its line go on the reel
+  winch-catch ID SERIAL SOC [TEMP]
+                            a pack hangs on the hook, 2 m of its line go on the reel
   winch-slip METRES         more line is out, it slipped through the clutch: the tachometer does not see it
   winch-off
   backup VOLT               a power board on the next bus reports its battery with DroneCAN
@@ -47,7 +50,7 @@ CHANNELS = 32
 # commands of the VESC firmware
 SET_RPM, SET_HANDBRAKE, CURRENT_LIMITS = 3, 12, 21
 SET_DUTY, SET_CURRENT, SHORT_BUFFER, STATUS, SET_CURRENT_REL, STATUS_4, STATUS_5 = 0, 1, 8, 9, 10, 16, 27
-V_TOT, I_IN, V_CELL, SOC_SOH_TEMP_STAT = 38, 39, 41, 45
+V_TOT, I_IN, V_CELL, TEMPS, SOC_SOH_TEMP_STAT = 38, 39, 41, 43, 45
 SHARE, RELEASE = 200, 201
 RELEASE_KEY = b'\x52\xAD'
 ASK_FAULT = b'\x00\x32\x00\x00\x80\x00'
@@ -72,10 +75,15 @@ def crc16(data):
 
 class Pack:
     '''a battery pack with 14 cells'''
-    def __init__(self, id, serial, soc=0.8):
+    LEAVING, NOT_READY, HOT = 0x80, 0x40, 0x20      # bits in the state byte
+
+    def __init__(self, id, serial, soc=0.8, temp=25.0):
         self.id = id
         self.serial = serial
         self.soc = soc
+        self.temp = temp        # C, the warmest cell
+        self.board = 30.0       # C
+        self.blind = False
         self.max = 89.0
         self.state = CHECK
         self.age_ms = 0
@@ -110,7 +118,10 @@ class Pack:
     def frames(self, ms, volts):
         '''frames of this millisecond'''
         if ms % 10 == self.id % 10:
-            state = self.state | (0x80 if self.state in (LEAVE, RELEASED) else 0)
+            state = self.state
+            state |= self.LEAVING if self.state in (LEAVE, RELEASED) else 0
+            state |= self.NOT_READY if self.blind or self.temp > 40 else 0
+            state |= self.HOT if self.blind or self.temp >= 65 else 0
             amps = self.amps if self.state == SHARING else 0
             serial = struct.pack('>I', self.serial)[1:]
             yield SHARE, struct.pack('>hH', round(amps * 100), round(self.max * 100)) + serial + bytes([state])
@@ -119,10 +130,16 @@ class Pack:
             if not self.mute:
                 yield V_TOT, struct.pack('>ff', self.volts(), volts)
             yield I_IN, struct.pack('>ff', self.amps, self.amps)
-            yield SOC_SOH_TEMP_STAT, struct.pack('>hhBBbB', cell, cell, round(self.soc * 255), 255, 30, 0)
+            yield SOC_SOH_TEMP_STAT, struct.pack('>hhBBbB', cell, cell, round(self.soc * 255), 255,
+                                                 round(max(self.temp, self.board)), 0)
             for first in range(0, CELLS, 3):
                 n = min(3, CELLS - first)
                 yield V_CELL, struct.pack('>BB%uh' % n, first, CELLS, *[cell] * n)
+        if ms % 1000 == 300 + self.id:
+            # three sensors at the cells and one on the board
+            temps = [round(100 * t) for t in (self.temp - 3, self.temp, self.temp - 1, self.board)]
+            yield TEMPS, struct.pack('>BB3h', 0, 4, *temps[:3])
+            yield TEMPS, struct.pack('>BBh', 3, 4, temps[3])
 
 
 class Motor:
@@ -376,9 +393,9 @@ class Bus:
             self.packs[id] = Pack(id, int(args[1]), *[float(a) for a in args[2:]])
         elif name == 'remove':
             self.packs.pop(id)
-        elif name == 'set' and args[1] in ('soc', 'max'):
+        elif name == 'set' and args[1] in ('soc', 'max', 'temp', 'board'):
             setattr(self.packs[id], args[1], float(args[2]))
-        elif name == 'set' and args[1] in ('fault', 'deaf', 'mute'):
+        elif name == 'set' and args[1] in ('fault', 'deaf', 'mute', 'blind'):
             setattr(self.packs[id], args[1], args[2] != '0')
         elif name == 'volts':
             self.volts = float(args[0])
@@ -400,7 +417,7 @@ class Bus:
             self.winch.snag = None if args[0] == 'none' else float(args[0])
         elif name == 'winch-catch':
             self.winch.snag = None
-            self.winch.catch = (id, int(args[1]), float(args[2]))
+            self.winch.catch = (id, int(args[1]), *[float(a) for a in args[2:]])
         elif name == 'winch-slip':
             self.winch.slip = float(args[0])
         elif name == 'winch-off':
