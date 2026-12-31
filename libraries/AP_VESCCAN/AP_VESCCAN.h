@@ -56,6 +56,7 @@ public:
     bool pack(uint8_t slot, ap_vesc_pack &p);
     bool total(ap_vesc_total &t);
     bool may_arm(const ap_vesc_limits &limits, ap_vesc_check &check);
+    bool supply(ap_vesc_supply &s);
 
     // id 0 is the pack with the lowest charge. Writes the ID of the pack
     enum ap_vesc_answer release_pack(uint8_t &id);
@@ -117,6 +118,12 @@ public:
     // sum over the battery packs that carry the bus
     bool total(ap_vesc_total &t) const { auto *d = _driver.load(); return d != nullptr && d->total(t); }
 
+    // state of the bus, and the motor that stopped. For the failsafes of an armed vehicle
+    bool supply(ap_vesc_supply &s) const { auto *d = _driver.load(); return d != nullptr && d->supply(s); }
+
+    // V, the bus from the battery monitor VESC_BUS_BATT. Negative without a value
+    float bus_voltage() const;
+
     // battery slots: the next pack that comes gets the first free one. Give
     // the instance of the battery monitor, get the slot or NO_SLOT
     static const uint8_t NO_SLOT = 255;
@@ -141,6 +148,8 @@ public:
     // MAV_CMD_DO_WINCH, from a ground station or a mission. length in m and
     // rate in m/s are positive for more line
     bool winch_command(float action, float length, float rate);
+    // the winch lets a line that is out go. False when no line is out
+    bool release_line();
     void send_winch_status(const class GCS_MAVLINK &link) const;
 
     // SMART_BATTERY_INFO with the ID and the serial number of the pack in the next slot
@@ -155,6 +164,7 @@ private:
 
     float throttle(uint8_t channel) const;
     ap_vesc_limits limits() const;
+    void show_supply(enum ap_vesc_supply_state state, float volts) const;
     void show_event(const ap_vesc_event &event) const;
     void show_winch(MAV_SEVERITY severity, const char *text) const;
     bool winch(ap_winch &w) const { auto *d = _driver.load(); return _winch_id != 0 && d != nullptr && d->winch(w); }
@@ -180,6 +190,8 @@ private:
     AP_Float _winch_hold;
     AP_Float _winch_speed;
     AP_Float _winch_length;
+    AP_Int8 _bus_battery;
+    AP_Float _bus_min;
 
     static const uint8_t MAX_MOTORS = 12;
     uint8_t _num_motors;

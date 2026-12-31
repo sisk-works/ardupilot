@@ -17,6 +17,7 @@
 
 #if AP_VESCCAN_ENABLED
 
+#include <AP_BattMonitor/AP_BattMonitor.h>
 #include <AP_BoardConfig/AP_BoardConfig.h>
 #include <AP_Logger/AP_Logger.h>
 #include <GCS_MAVLink/GCS.h>
@@ -156,6 +157,21 @@ const AP_Param::GroupInfo AP_VESCCAN::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("WN_LENGTH", 16, AP_VESCCAN, _winch_length, 0),
 
+    // @Param: BUS_BATT
+    // @DisplayName: VESC battery monitor of the bus voltage
+    // @Description: Number of the battery monitor that measures the voltage of the bus without CAN, for example an analog one. When all packs and motor controllers are silent, this voltage says if the bus is dead or if the CAN cable is cut. 0 is none: then a silent bus is a dead bus
+    // @Range: 0 9
+    // @User: Standard
+    AP_GROUPINFO("BUS_BATT", 17, AP_VESCCAN, _bus_battery, 0),
+
+    // @Param: BUS_MIN
+    // @DisplayName: VESC lowest bus voltage
+    // @Description: The motors give no thrust from a bus with less than this voltage. It must be higher than the voltage of a motor that the air turns. 0 is none: then no voltage says that the bus has power
+    // @Units: V
+    // @Range: 0 100
+    // @User: Standard
+    AP_GROUPINFO("BUS_MIN", 18, AP_VESCCAN, _bus_min, 0),
+
     AP_GROUPEND
 };
 
@@ -247,9 +263,28 @@ void AP_VESCCAN::update()
     driver->set_throttle(values, _num_motors, armed);
 }
 
+float AP_VESCCAN::bus_voltage() const
+{
+#if AP_BATTERY_ENABLED
+    const int8_t instance = _bus_battery - 1;
+    const auto &battery = AP::battery();
+    if (instance >= 0 && battery.healthy(instance)) {
+        const auto type = battery.configured_type(instance);
+        // the packs are not a second source
+        if (type != AP_BattMonitor::Type::VESC && type != AP_BattMonitor::Type::VESC_PACK) {
+            return MAX(battery.voltage(instance), 0);
+        }
+    }
+#endif
+    return -1;
+}
+
 ap_vesc_limits AP_VESCCAN::limits() const
 {
     ap_vesc_limits l {};
+    l.v_bus = bus_voltage();
+    l.v_min = MAX(_bus_min.get(), 0);
+    l.measured = _bus_battery > 0;
     l.power = MAX(_low_power.get(), 0);
     l.packs = constrain_int16(_min_packs, 0, 20);
     l.slots = _num_slots;
@@ -282,6 +317,10 @@ bool AP_VESCCAN::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
             hal.util->snprintf(failure_msg, failure_msg_len, "VESC: another node commands the motors");
             return false;
         }
+    }
+    if (_bus_battery > 0 && !is_positive(_bus_min)) {
+        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: set VESC_BUS_MIN");
+        return false;
     }
     if (_winch_can_id != _winch_id) {
         hal.util->snprintf(failure_msg, failure_msg_len, "Winch: bad VESC_WN_ID");
@@ -329,6 +368,12 @@ bool AP_VESCCAN::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
         break;
     case AP_VESC_REFUSE_LOW_POWER:
         hal.util->snprintf(failure_msg, failure_msg_len, "VESC: packs can only give %u W", unsigned(c.value));
+        break;
+    case AP_VESC_REFUSE_NO_VOLTAGE:
+        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: packs send no voltage");
+        break;
+    case AP_VESC_REFUSE_BUS_VOLTAGE:
+        hal.util->snprintf(failure_msg, failure_msg_len, "VESC: battery %d has %.1f V, not the bus", int(_bus_battery), c.value * 0.1);
         break;
     case AP_VESC_MAY_ARM:
         hal.util->snprintf(failure_msg, failure_msg_len, "VESC: driver error");
@@ -393,6 +438,36 @@ void AP_VESCCAN::show_winch(MAV_SEVERITY severity, const char *text) const
     GCS_SEND_TEXT(severity, "Winch: %s, %.1f m out", text, double(w.length));
 }
 
+/*
+  each text says what the motors do now
+ */
+void AP_VESCCAN::show_supply(enum ap_vesc_supply_state state, float volts) const
+{
+    char text[12] = "power";
+    if (is_positive(volts)) {
+        hal.util->snprintf(text, sizeof(text), "%.1f V", double(volts));
+    }
+    switch (state) {
+    case AP_VESC_SUPPLY_NONE:
+        break;
+    case AP_VESC_SUPPLY_GOOD:
+        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Packs carry the bus again");
+        break;
+    case AP_VESC_SUPPLY_PACKS_SILENT:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Packs silent, bus has %s: motors work", text);
+        break;
+    case AP_VESC_SUPPLY_CUT:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "CAN cut, bus has %s: motors obey the PWM", text);
+        break;
+    case AP_VESC_SUPPLY_DEAD:
+        GCS_SEND_TEXT(MAV_SEVERITY_EMERGENCY, "No pack carries the bus: no thrust");
+        break;
+    case AP_VESC_SUPPLY_BLIND:
+        GCS_SEND_TEXT(MAV_SEVERITY_EMERGENCY, "No pack carries the bus, voltage not known");
+        break;
+    }
+}
+
 void AP_VESCCAN::show_event(const ap_vesc_event &e) const
 {
     const unsigned id = e.id;
@@ -426,8 +501,8 @@ void AP_VESCCAN::show_event(const ap_vesc_event &e) const
     case AP_VESC_LOW_POWER:
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Packs can only give %u W", unsigned(e.value));
         break;
-    case AP_VESC_NO_PACK:
-        GCS_SEND_TEXT(MAV_SEVERITY_EMERGENCY, "No pack carries the bus");
+    case AP_VESC_SUPPLY:
+        show_supply(ap_vesc_supply_state(e.n), e.value * 0.1);
         break;
     case AP_VESC_MOTOR_FOUND:
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "%s found", name);
@@ -456,6 +531,12 @@ void AP_VESCCAN::show_event(const ap_vesc_event &e) const
     case AP_VESC_WINCH_STOPPED:
         show_winch(MAV_SEVERITY_CRITICAL, "no signal, stopped");
         break;
+    case AP_VESC_MOTOR_STOPPED:
+        GCS_SEND_TEXT(MAV_SEVERITY_EMERGENCY, "%s stopped", name);
+        break;
+    case AP_VESC_PWM_ONLY:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Motors silent on CAN: they obey the PWM");
+        break;
     }
 }
 
@@ -470,7 +551,7 @@ void AP_VESCCAN::write_log()
         // @LoggerMessage: VWIN
         // @Description: Winch on the VESC bus
         // @Field: TimeUS: Time since system startup
-        // @Field: St: state: 0 off, 1 holds, 2 line out, 3 line in
+        // @Field: St: state: 0 off, 1 holds, 2 line out, 3 line in, 4 free
         // @Field: Ok: 1 when the status frames come
         // @Field: Len: line that is out
         // @Field: Want: length at the end of the movement
@@ -594,8 +675,8 @@ bool AP_VESCCAN::winch_command(float action, float length, float rate)
     case AP_WINCH_STARTED: {
         ap_winch w {};
         IGNORE_RETURN(winch(w));
-        const char *text[] { "relaxed", "holds", "line out", "line in" };
-        show_winch(MAV_SEVERITY_INFO, text[MIN(w.state, 3)]);
+        const char *text[] { "relaxed", "holds", "line out", "line in", "line is free" };
+        show_winch(MAV_SEVERITY_INFO, text[MIN(w.state, 4)]);
         return true;
     }
     case AP_WINCH_NONE:
@@ -616,6 +697,13 @@ bool AP_VESCCAN::winch_command(float action, float length, float rate)
     }
     GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Winch refused: %s", reason);
     return false;
+}
+
+bool AP_VESCCAN::release_line()
+{
+    ap_winch w;
+    // a pack in its bay has its line on the reel
+    return winch(w) && w.length > 0.5f && winch_command(WINCH_ABANDON_LINE, 0, 0);
 }
 
 void AP_VESCCAN::send_winch_status(const GCS_MAVLINK &link) const
@@ -782,6 +870,9 @@ void AP_VESCCAN_Driver::handle_frame(AP_HAL::CANFrame &frame)
         if (!ap_vesc_receive(&_vesc, eid, frame.data, frame.dlc, now_ms)) {
             return;
         }
+        if ((eid >> 8) == VESC_STATUS) {
+            ap_vesc_watch_stop(&_vesc, &_motors, eid & 0xFF, now_ms);
+        }
     }
 #if HAL_WITH_ESC_TELEM
     for (uint8_t i=0; i<_front.num_motors(); i++) {
@@ -859,6 +950,12 @@ bool AP_VESCCAN_Driver::total(ap_vesc_total &t)
 {
     WITH_SEMAPHORE(_sem);
     return ap_vesc_get_total(&_vesc, AP_HAL::millis(), &t);
+}
+
+bool AP_VESCCAN_Driver::supply(ap_vesc_supply &s)
+{
+    WITH_SEMAPHORE(_sem);
+    return ap_vesc_get_supply(&_vesc, &s);
 }
 
 bool AP_VESCCAN_Driver::may_arm(const ap_vesc_limits &limits, ap_vesc_check &check)

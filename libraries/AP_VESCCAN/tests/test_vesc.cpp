@@ -56,9 +56,14 @@ TEST(VESC, null_and_zero_objects_do_nothing)
     EXPECT_FALSE(ap_vesc_get_total(&v, 0, &t));
     EXPECT_FALSE(ap_vesc_may_arm(&v, &l, 0, &c));
     EXPECT_EQ(ap_vesc_release(&v, &id, 0), AP_VESC_RELEASE_UNKNOWN);
+    ap_vesc_supply s;
+    EXPECT_FALSE(ap_vesc_get_supply(&v, &s));
+    ap_vesc_watch_stop(&v, &m, 1, 0);
     ap_vesc_tick(&v, &l, 0);
 
     ASSERT_TRUE(ap_vesc_init(&v, nullptr, 5));
+    ap_vesc_watch_stop(&v, nullptr, 1, 0);
+    EXPECT_FALSE(ap_vesc_get_supply(&v, nullptr));
     EXPECT_FALSE(ap_vesc_receive(&v, 0x901, nullptr, 8, 0));
     EXPECT_FALSE(ap_vesc_get_total(&v, 0, nullptr));
     EXPECT_FALSE(ap_vesc_may_arm(&v, nullptr, 0, &c));
@@ -250,6 +255,25 @@ TEST(VESC, battery_packs)
     ap_vesc_tick(&v, &l, 2060);
     EXPECT_EQ(ap_vesc_take_alarm(&v), AP_VESC_ALARM_PACK_LOST);
     EXPECT_EQ(ap_vesc_take_alarm(&v), AP_VESC_NO_ALARM);
+
+    // all are silent. The bus of the vehicle has a voltage, and then it has none
+    ap_vesc_supply s;
+    ASSERT_TRUE(ap_vesc_get_supply(&v, &s));
+    EXPECT_EQ(s.state, AP_VESC_SUPPLY_GOOD);
+    EXPECT_FALSE(s.dead || s.dead_now);
+    EXPECT_EQ(s.stopped, 255);
+    l.v_min = 35;
+    for (const float volts : { 43.0f, 3.0f }) {
+        l.v_bus = volts;
+        for (uint32_t t2 = 0; t2 < 3000; t2 += 100) {
+            ap_vesc_tick(&v, &l, (volts > 40 ? 3000 : 6000) + t2);
+        }
+        ASSERT_TRUE(ap_vesc_get_supply(&v, &s));
+        EXPECT_EQ(s.state, volts > 40 ? AP_VESC_SUPPLY_CUT : AP_VESC_SUPPLY_DEAD);
+        EXPECT_EQ(s.dead, volts < 40);
+        EXPECT_EQ(s.dead_now, volts < 40);
+        EXPECT_EQ(ap_vesc_take_alarm(&v), volts > 40 ? AP_VESC_ALARM_SILENT : AP_VESC_ALARM_NO_POWER);
+    }
 }
 
 TEST(VESC, release_of_a_pack_needs_two_frames_and_another_pack)
