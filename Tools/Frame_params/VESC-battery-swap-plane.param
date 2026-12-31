@@ -54,6 +54,7 @@ MSTOP_SPD,19.4              # m/s equivalent airspeed, 22 m/s true at 1,500 m an
 MSTOP_THR,75                # %, first limit of the live motor
 MSTOP_RUD,75                # %, EST, rudder for full throttle at MSTOP_SPD: 24 N at 0.26 m
 MSTOP_TIME,10               # s, EST, then the return flies the aircraft
+MSTOP_BANK_MAX,20           # deg, computed for 1,500 m and 35 C: at 22 m/s the speed is 1.4 times the stall speed of the turn or more, and one motor still climbs
 
 # full throttle 0.5 s before a catch: MAV_CMD_USER_2 in the mission or from the companion computer
 THR_OPEN_MAX,3              # s, the usual time is 2.5 s. The packs give their peak power for 5 s at most
