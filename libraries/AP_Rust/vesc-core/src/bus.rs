@@ -461,6 +461,14 @@ impl Bus {
         (&self.winch, self.status.get(self.winch.id()))
     }
 
+    /// Proof that nothing hangs on the line of the winch: the line came in with a pack, no
+    /// line went out since then, and this pack carries the bus, so the hooks of its bay hold it.
+    /// The length of the line is no proof, see [`crate::winch`].
+    #[must_use]
+    pub fn winch_empty(&self, now: u32) -> bool {
+        self.winch.docked().and_then(|id| self.packs.table().get(id)).is_some_and(|p| p.carries(now))
+    }
+
     /// See [`Winch::command`]
     pub fn winch_command(&mut self, action: u8, length: f32, rate: f32, now: u32) -> winch::Answer {
         let ready = winch::ready(self.status.get(self.winch.id()), now);

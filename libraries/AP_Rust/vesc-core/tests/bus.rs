@@ -565,8 +565,16 @@ fn the_winch_pulls_a_pack_into_its_bay() {
     }
     assert_eq!(w.take(), [(What::PackFound, 107, 2), (What::WinchPack, 107, 0)]);
     let (winch, motor) = w.bus.winch();
-    assert_eq!((winch.state(), winch.length()), (winch::State::Hold, -1.9));
+    assert_eq!((winch.state(), winch.length()), (winch::State::Hold, 0.0));
     assert_eq!(motor.unwrap().v_in, 56.0);
+    // the proof that nothing hangs on the line: this pack carries the bus
+    assert!(!w.bus.winch_empty(w.now));
+    w.packs[2].state = PackState::Sharing;
+    w.run(300);
+    assert!(w.bus.winch_empty(w.now));
+    w.packs[2].state = PackState::Check;
+    w.run(300);
+    assert!(!w.bus.winch_empty(w.now));
     // the winch is free after the flight
     w.limits.armed = true;
     w.run(300);

@@ -8,9 +8,13 @@
 //!   (its "timeout" setting).
 //!
 //! The length comes from the tachometer in `STATUS_5`. It is zero when the
-//! controller gets power, so the line must be in at that time. A friction
-//! clutch that slips makes an error. The next reel-in with an empty hook
-//! removes it: a full reel is the new zero.
+//! controller gets power, so the line must be in at that time.
+//!
+//! The tachometer is on the motor side of a friction clutch. Line that slips
+//! through the clutch is out, but it is not in the length: a pack can hang on
+//! 8 m of line with a length of 0. So the length and a stall never show that the
+//! line is empty. Only [`Winch::docked`] does. A full reel and a pack in its bay
+//! are the new zero.
 
 use crate::age;
 use vesc_can::motor::{Command, Motor};
@@ -37,7 +41,7 @@ const ERPM: f32 = 10.0;
 const GAIN: f32 = 2.0;
 /// m/s, the slowest way to the end
 const SLOW: f32 = 0.2;
-/// m, a pack comes into the bay with this much of its own line on the reel
+/// m, a pack comes into the bay with at most this much of its own line on the reel
 pub const LOOP: f32 = 6.0;
 /// m, a stall this near to zero is a full reel
 const NEAR: f32 = 3.0;
@@ -139,6 +143,7 @@ pub struct Winch {
     tacho: Option<i32>,
     zero: i32,
     full: bool,
+    docked: Option<u8>,
     ticked: u32,
     sent: u32,
     limits: Option<(u32, f32)>,
@@ -180,11 +185,23 @@ impl Winch {
         self.full
     }
 
+    /// The pack that the winch pulled into its bay, when no line went out since then.
+    /// The line holds nothing as long as this pack carries the bus.
+    #[must_use]
+    pub const fn docked(&self) -> Option<u8> {
+        self.docked
+    }
+
+    /// End of a reel-in without a pack. The line that slipped at a catch must also come in
+    fn inside(&self) -> f32 {
+        -(self.setup.length + LOOP)
+    }
+
     const fn moves(&self) -> bool {
         matches!(self.state, State::Out | State::In)
     }
 
-    /// m of line that are out
+    /// m of line that are out, without the line that slipped through the clutch
     #[must_use]
     pub fn length(&self) -> f32 {
         let steps = self.tacho.map_or(0, |t| t.wrapping_sub(self.zero));
@@ -243,6 +260,8 @@ impl Winch {
             return Answer::Wrong;
         }
         let here = self.length();
+        // below zero the real length is not known. Not more than the largest length goes out from here
+        let most = setup.length + here.min(0.0);
         let (state, target) = match action {
             action::RELAXED | action::HOLD | action::ABANDON_LINE => {
                 self.stop(None);
@@ -252,13 +271,16 @@ impl Winch {
                     action::ABANDON_LINE => State::Free,
                     _ => State::Hold,
                 };
+                if self.state == State::Free {
+                    self.docked = None;
+                }
                 return Answer::Started;
             }
             action::LENGTH if length > 0.0 => (State::Out, here + length),
-            action::LENGTH if length < 0.0 => (State::In, (here + length).max(-LOOP)),
-            action::RATE if rate > 0.0 => (State::Out, setup.length),
-            action::RATE if rate < 0.0 => (State::In, -LOOP),
-            action::RETRACT => (State::In, -LOOP),
+            action::LENGTH if length < 0.0 => (State::In, (here + length).max(self.inside())),
+            action::RATE if rate > 0.0 => (State::Out, most),
+            action::RATE if rate < 0.0 => (State::In, self.inside()),
+            action::RETRACT => (State::In, self.inside()),
             _ => return Answer::Wrong,
         };
         if !setup.complete() {
@@ -267,12 +289,15 @@ impl Winch {
         if !ready {
             return Answer::Silent;
         }
-        if state == State::Out && (target > setup.length || here >= setup.length) {
+        if state == State::Out && (target > most || here >= most) {
             return Answer::TooLong;
         }
         let rate = if rate == 0.0 { setup.speed } else { rate.abs().min(setup.speed) };
         (self.state, self.target, self.rate) = (state, target, rate);
         (self.slow, self.waits, self.pack, self.end) = (None, None, None, None);
+        if state == State::Out {
+            self.docked = None;
+        }
         Answer::Started
     }
 
@@ -323,7 +348,7 @@ impl Winch {
             }
         }
         if self.length() > SLOW {
-            self.full = false;
+            (self.full, self.docked) = (false, None);
         }
         self.end.take()
     }
@@ -353,16 +378,14 @@ impl Winch {
 
     /// The line does not come in more
     fn at_the_end(&mut self) -> End {
-        if let Some((id, _)) = self.pack {
-            self.full = true;
-            return End::Pack(id);
-        }
-        if self.length().abs() > NEAR {
+        if self.pack.is_none() && self.length().abs() > NEAR {
             return End::Stalled;
         }
         self.zero = self.tacho.unwrap_or(0);
         self.full = true;
-        End::Full
+        let Some((id, _)) = self.pack else { return End::Full };
+        self.docked = Some(id);
+        End::Pack(id)
     }
 }
 
@@ -536,13 +559,52 @@ mod tests {
             w.w.on_pack(107, w.now);
             w.run(1300);
             assert_eq!((w.ends(), w.w.state()), (vec![End::Pack(107)], State::Hold));
-            assert!(w.w.full() && w.w.length() < -2.0);
+            assert!(w.w.full() && w.w.length().abs() < SLOW);
+            // the proof ends with the first command for more line, before the line moves
+            assert_eq!(w.command(action::LENGTH, 16.0, 0.0), Answer::TooLong);
+            for action in [action::HOLD, action::RELAXED, action::RETRACT] {
+                assert_eq!((w.command(action, 0.0, 0.0), w.w.docked()), (Answer::Started, Some(107)));
+            }
+            let more = if slips { (action::LENGTH, 3.0) } else { (action::ABANDON_LINE, 0.0) };
+            assert_eq!((w.command(more.0, more.1, 0.0), w.w.docked()), (Answer::Started, None));
         }
         // a pack that a person puts in changes nothing
         let mut w = World::new(SETUP);
         w.w.on_pack(107, w.now);
         w.run(2000);
         assert_eq!((w.ends(), w.w.state()), (vec![], State::Off));
+    }
+
+    #[test]
+    fn a_pack_hangs_on_line_that_slipped() {
+        // 8 m slipped at the catch, and 1.6 m of the line of the pack go on the reel
+        let mut w = World::with_line(SETUP, 11.0);
+        w.stop = -9.6;
+        assert_eq!(w.command(action::RETRACT, 0.0, 0.0), Answer::Started);
+        w.run(11_500);
+        // the length says that the line is in, but the pack is 8 m below
+        assert!(w.w.length() < 0.2);
+        assert_eq!((w.w.state(), w.w.docked()), (State::In, None));
+        w.run(9000);
+        w.w.on_pack(107, w.now);
+        w.run(1500);
+        assert_eq!((w.ends(), w.w.docked()), (vec![End::Pack(107)], Some(107)));
+
+        // without a pack the stall is no proof, and the next line out is not longer than the largest length
+        let mut w = World::with_line(SETUP, 11.0);
+        w.stop = -8.0;
+        w.command(action::RETRACT, 0.0, 0.0);
+        w.run(20_000 + STALL_MS + PACK_MS);
+        assert_eq!((w.ends(), w.w.docked()), (vec![End::Stalled], None));
+        assert_eq!(w.command(action::LENGTH, 15.5, 0.0), Answer::TooLong);
+        assert_eq!(w.command(action::RATE, 0.0, 1.0), Answer::Started);
+        w.run(20_000);
+        assert!((w.line - 7.0).abs() < 0.05, "{}", w.line);
+        // a stall near zero is a full reel, but no proof
+        w.stop = 0.5;
+        w.command(action::RETRACT, 0.0, 0.0);
+        w.run(8000 + STALL_MS + PACK_MS);
+        assert_eq!((w.ends(), w.w.full(), w.w.docked()), (vec![End::There, End::Full], true, None));
     }
 
     #[test]

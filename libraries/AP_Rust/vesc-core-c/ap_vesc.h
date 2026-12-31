@@ -244,7 +244,8 @@ typedef struct {
     uint8_t state;
     bool healthy;               // status 1 and 5 come
     bool full;                  // the hook is at the reel
-    float length;               // m of line that are out
+    bool empty;                 // proof that nothing hangs on the line: its pack is in the bay and carries the bus
+    float length;               // m of line that are out, without the line that slipped through the clutch
     float target;               // m, end of the movement
     float speed;                // m/s, positive = out
     float current;              // A in the motor
