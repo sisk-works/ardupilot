@@ -97,13 +97,13 @@ motors, or the winch is silent or not set. A forced arm command skips these chec
 
 ## Heat of the packs
 
-A pack sends two bits with its state. **Not ready:** its cells are above 40 °C. **Hot:** heat
+A pack sends two bits with its state. **Not ready:** its cells are above 40 °C, or it is hot. **Hot:** heat
 reduces its continuous power. A pack without cell data sends both. The temperature in the messages is
 the warmest of the first three values of `BMS_TEMPS`. The fourth value is the board.
 
 | What | Result |
 |---|---|
-| a pack in its dock is not ready before arming | no arming: `Pack 104: not ready, cells have 43.5 C`, or `Pack 104: not ready, no cell data` |
+| a pack in its dock is not ready before arming | no arming: `Pack 104: not ready, cells have 43.5 C`, or `Pack 104: not ready, board hot or no data` |
 | a new pack comes in the air and is not ready | message only: `Pack 104: warm, cells have 45.0 C, fly shorter`. It comes after 2 s on the bus. The pack works |
 | a pack is hot, and another one on the bus is not | message only: `Pack 104: hot, cells have 66.0 C` |
 | all packs that carry the bus are hot | `All packs hot, cells have 66.0 C: land`, and `BATT_FS_LOW_ACT` |
@@ -185,8 +185,11 @@ EKF. The pitch holds the airspeed.
 
 The driver compares the speed, the duty cycle and the current of two motors. A motor that loses its
 speed below what its duty cycle gives, while the other one runs, is stopped. It finds this in 0.06 to
-0.2 s with status frames at 50 Hz. These are not a stop: a throttle command of
+0.2 s with status frames at 50 Hz and much throttle. These are not a stop: a throttle command of
 zero, a silent controller, and a frame without a speed value.
+
+With little throttle (about 35 % in the simulation) the air turns the stopped propeller nearly as
+fast as the live one turns. No thrust is missing then, so the driver finds the stop when the throttle goes up.
 
 The message is `VESC: motor 1 (ID 1) stopped`. With `MSTOP_BANK` more than 0 ArduPlane also
 does this, for the throttle functions 73 (left) and 74 (right):

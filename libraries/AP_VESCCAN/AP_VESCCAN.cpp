@@ -457,7 +457,7 @@ void AP_VESCCAN::battery_name(uint8_t slot, char *buf, uint8_t len) const
 void AP_VESCCAN::cells_text(uint16_t value, char *buf, uint8_t len)
 {
     if (value == 0) {
-        hal.util->snprintf(buf, len, "no cell data");
+        hal.util->snprintf(buf, len, "board hot or no data");
     } else {
         hal.util->snprintf(buf, len, "cells have %.1f C", value * 0.1);
     }

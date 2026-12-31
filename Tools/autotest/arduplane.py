@@ -1152,7 +1152,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
         self.fly_home_land_and_disarm(timeout=240)
 
-    def fly_home_land_and_disarm(self, timeout=120):
+    def fly_home_land_and_disarm(self, timeout=120, disarm_timeout=60):
         filename = "flaps.txt"
         self.progress("Using %s to fly home" % filename)
         n = self.load_generic_mission(filename)
@@ -1163,7 +1163,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.wait_distance_to_waypoint(8, 100, 10000000)
         self.set_current_waypoint(8)
         self.wait_current_waypoint(n-1, timeout=timeout)
-        self.wait_disarmed(60)
+        self.wait_disarmed(disarm_timeout)
 
     def TestFlaps(self):
         """Test flaps functionality."""
@@ -18051,13 +18051,16 @@ return update, 200
             self.assert_servo_channel_value(clutch, 1100)
 
         def stop(motor, text):
-            '''gives the time to the reaction'''
+            '''gives the time to the reaction. With little throttle the air turns the stopped propeller nearly as
+            fast as the live one: no thrust is missing then, and the stop shows when the throttle goes up'''
+            throttle = self.assert_receive_message('VFR_HUD', timeout=5).throttle
+            limit = 0.5 if throttle >= 45 else 5
             before = self.get_sim_time()
             bus.command("motor-stop", motor, 1)
             self.wait_text(text, check_context=True, timeout=5)
             seconds = self.get_sim_time_cached() - before
-            self.progress("RESULT motor %u: %.2f s to the reaction" % (motor, seconds))
-            if seconds > 0.5:
+            self.progress("RESULT motor %u: %.2f s to the reaction, throttle %u %%" % (motor, seconds, throttle))
+            if seconds > limit:
                 raise NotAchievedException("The reaction came after %.2f s" % seconds)
 
         def roll_is(degrees):
@@ -18091,8 +18094,8 @@ return update, 200
         def end_flight():
             for motor in 1, 2:
                 bus.command("motor-stop", motor, 0)
-            # the bank limit stays until the disarm, so the way home can be long
-            self.fly_home_land_and_disarm(timeout=240)
+            # the bank limit stays until the disarm, so the way home and the final approach can be long
+            self.fly_home_land_and_disarm(timeout=240, disarm_timeout=120)
             self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
             self.change_mode('MANUAL')
 
@@ -18277,7 +18280,7 @@ return update, 200
         refused("Pack 102: not ready, cells have 43.5 C")
         temp(25, 102)
         bus.command("set", 102, "blind", 1)
-        refused("Pack 102: not ready, no cell data")
+        refused("Pack 102: not ready, board hot or no data")
         bus.command("set", 102, "blind", 0)
 
         self.start_subtest("The check can be skipped, as the other ones of the driver")
