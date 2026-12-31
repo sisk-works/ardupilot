@@ -336,6 +336,23 @@ const AP_Param::GroupInfo SRV_Channels::var_info[] = {
     AP_SUBGROUPINFO(obj_channels[31], "32_",  42, SRV_Channels, SRV_Channel),
 #endif
 
+    // @Param: _FAST_MASK
+    // @DisplayName: Servo outputs with the fast rate
+    // @Description: Bitmask of the PWM outputs that have the rate SERVO_FAST_RATE in place of SERVO_RATE. Outputs that share a timer always have the same rate: when one of them is in the mask, all of them get the fast rate. For example outputs 1 and 2 are one group and outputs 9 to 12 are one group on many boards with an IO processor
+    // @Bitmask: 0:Servo 1, 1:Servo 2, 2:Servo 3, 3:Servo 4, 4:Servo 5, 5:Servo 6, 6:Servo 7, 7:Servo 8, 8:Servo 9, 9:Servo 10, 10:Servo 11, 11:Servo 12, 12:Servo 13, 13:Servo 14, 14:Servo 15, 15:Servo 16
+    // @User: Advanced
+    // @RebootRequired: True
+    AP_GROUPINFO("_FAST_MASK",  45, SRV_Channels, fast_mask, 0),
+
+    // @Param: _FAST_RATE
+    // @DisplayName: Fast servo output rate
+    // @Description: Output rate of the outputs in SERVO_FAST_MASK. Only for servos that accept it
+    // @Range: 50 400
+    // @User: Advanced
+    // @Units: Hz
+    // @RebootRequired: True
+    AP_GROUPINFO("_FAST_RATE",  46, SRV_Channels, fast_rate, 333),
+
     AP_GROUPEND
 };
 

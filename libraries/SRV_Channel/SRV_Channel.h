@@ -691,6 +691,9 @@ private:
 
     AP_Int8 auto_trim;
     AP_UInt16 default_rate;
+    AP_Int32 fast_mask;
+    AP_Int16 fast_rate;
+    bool fast_rate_is_set;
     AP_Int8 dshot_rate;
     AP_Int8 dshot_esc_type;
     AP_UInt32 gpio_mask;

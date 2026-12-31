@@ -250,6 +250,11 @@ void SRV_Channels::update_aux_servo_function(void)
 void SRV_Channels::enable_aux_servos()
 {
     hal.rcout->set_default_rate(_singleton->default_rate);
+    if (_singleton->fast_mask != 0 && !_singleton->fast_rate_is_set) {
+        // one time only: each call sends the rates to the IO processor
+        _singleton->fast_rate_is_set = true;
+        hal.rcout->set_freq(uint32_t(_singleton->fast_mask.get()), constrain_int16(_singleton->fast_rate, 50, 400));
+    }
 
     update_aux_servo_function();
 
