@@ -24,7 +24,15 @@ void AP_BattMonitor_VESC::read()
     if (!_state.healthy) {
         return;
     }
-    _state.voltage = t.v_bus;
+    if (!is_positive(t.v_bus)) {
+        // The packs send no voltage. This is not a bus with 0 V
+        t.v_bus = AP::vesccan()->bus_voltage();
+    }
+    if (is_positive(t.v_bus)) {
+        _state.voltage = t.v_bus;
+    } else {
+        _state.healthy = false;
+    }
     _state.current_amps = t.i_bus;
     _remaining = t.soc;
 
@@ -75,8 +83,12 @@ AP_BattMonitor::Failsafe AP_BattMonitor_VESC::update_failsafes()
     case AP_VESC_ALARM_PACK_FAULT:
         _mon.start_failsafe_action("pack fault", _params._failsafe_low_action);
         break;
-    case AP_VESC_ALARM_NO_PACK:
-        _mon.start_failsafe_action("no pack", _params._failsafe_critical_action);
+    case AP_VESC_ALARM_SILENT:
+        // the motors work, so this is a return with thrust
+        _mon.start_failsafe_action("silent", _params._failsafe_low_action);
+        break;
+    case AP_VESC_ALARM_NO_POWER:
+        _mon.start_failsafe_action("no power", _params._failsafe_critical_action);
         break;
     }
     _had_alarm |= alarm != AP_VESC_NO_ALARM;
