@@ -166,15 +166,34 @@ does this, for the throttle functions 73 (left) and 74 (right):
 
 | | |
 |---|---|
-| line of the winch | free, when more than 0.5 m are out |
+| line of the winch | free, see below |
 | flaps | up, but not in a landing |
 | throttle | the dead motor gets zero. The live motor starts with the limit `MSTOP_THR`. The limit goes down when the ailerons or the rudder are near their end, and slowly up when they are not |
 | rudder | `MSTOP_RUD` % for full throttle at `MSTOP_SPD`, less for less throttle, more for less airspeed |
 | roll and pitch | for `MSTOP_TIME`: `MSTOP_BANK` to the live side, and the pitch holds `MSTOP_SPD` |
-| mode | RTL, but not in a landing |
+| largest bank | `MSTOP_BANK_MAX`, until the disarm, in all modes with automatic throttle |
+| mode | RTL, but not in a landing. A breach of the fence does not refuse this RTL |
 
 In a mode where a pilot has the throttle only the line and the outputs of the dead motor
 change. The state ends with the disarm.
+
+**The line goes free always, except with a proof that nothing hangs on it.** The proof has four parts:
+
+- The winch pulled a pack into its bay: `Winch: pack 104 is in the bay`.
+- No command for more line and no free line came after this.
+- This pack carries the bus now, so its hooks hold it in the bay.
+- The controller of the winch reports now.
+
+The measured length is no proof, because line that slips through the clutch is not in it. The
+message `Winch: hook is in` is also no proof: a pack that touches the belly can stop the winch near
+the length 0. So the line also goes free when nothing hangs on it.
+
+**When the change to RTL fails** the roll and pitch of the first part stay longer than `MSTOP_TIME`.
+ArduPlane tries RTL again each second. This ends with the RTL, or when somebody changes the mode.
+The message is `Motor stop: no RTL, flies straight, change mode`.
+
+The autopilot does not limit the throttle to the power of the packs. The packs send their limit
+to the motor controllers, which then reduce the current.
 
 ## Throttle before a pickup
 
@@ -242,13 +261,21 @@ winch holds:
 - The motor does not turn for 1 s: `Winch: stalled`. When the line comes in and less than
   3 m are out it is the full reel: `Winch: hook is in`, and the length is 0 again.
 - A pack comes on the bus when the line comes in: `Winch: pack 104 is in the bay`. The
-  driver knows it from the first frame of the pack, and pulls 1 s more.
+  driver knows it from the first frame of the pack, and pulls 1 s more. The length is then 0 again.
+- The motor turned in `VESC_WN_LENGTH` + 6 m more than out.
 - The controller is silent for 0.5 s: `Winch: no signal, stopped`. The same when the main
   loop of the autopilot stops.
 
 The length comes from the tachometer. It starts at 0, so the line must be in when the
-autopilot starts. Each slip of the clutch makes an error, and the next `hook is in`
-removes it. `WINCH_STATUS` and the log message `VWIN` have the state, the length, the
+autopilot starts.
+
+**The tachometer is on the motor side of the clutch, so the length does not have the line that
+slips.** After a catch more line is out than the length says, and the length can be 0 or
+negative with a pack on the line. The next `hook is in` or `pack 104 is in the bay` sets it to 0
+again. When the winch stalls below -3 m the error stays. From a negative length not more than
+`VESC_WN_LENGTH` goes out.
+
+`WINCH_STATUS` and the log message `VWIN` have the state, the length, the
 speed, the voltage, the current and the temperature.
 
 The battery packs must know the ID of the winch. It is not a motor, and it gets no share of
