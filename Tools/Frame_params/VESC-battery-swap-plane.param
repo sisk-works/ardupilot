@@ -8,70 +8,101 @@ CAN_P1_DRIVER,1             # CAN port 1 has its own driver, because VESC frames
 CAN_P1_BITRATE,500000       # bit rate of the VESCs and the packs
 CAN_D1_PROTOCOL,15          # 15 is VESC
 
-# CAN 2: DroneCAN with servos, GNSS receiver with compass, airspeed sensor, power board with the backup battery
+# CAN 2: DroneCAN with one servo node, GNSS receiver with compass, airspeed sensor
 CAN_P2_DRIVER,2             # CAN port 2 has the second driver
 CAN_P2_BITRATE,1000000      # DroneCAN standard
 CAN_D2_PROTOCOL,1           # 1 is DroneCAN
-CAN_D2_UC_SRV_BM,248        # outputs 4 to 8 go to DroneCAN actuators 4 to 8, each servo has the number of its output
-CAN_D2_UC_SRV_RT,50         # Hz, enough for the servos, 5 servos use 3 % of the bus
+CAN_D2_UC_SRV_BM,120        # outputs 4 to 7 go to DroneCAN actuators 4 to 7
+CAN_D2_UC_SRV_RT,200        # Hz, the same as the loop
 
-# surfaces: half on PWM, half on CAN 2, so the aircraft can land without one of them
-SERVO1_FUNCTION,4           # aileron left, PWM
-SERVO2_FUNCTION,19          # elevator left, PWM
-SERVO3_FUNCTION,21          # rudder, PWM
+# surfaces. Each half of the elevator and the ailerons has its own way, so the aircraft can land without one of them
+SERVO1_FUNCTION,4           # aileron left, PWM on MAIN
+SERVO2_FUNCTION,19          # elevator left, PWM on MAIN
+SERVO3_FUNCTION,0           # servo of the line guide, PWM on MAIN. The mission or the operator moves it with DO_SET_SERVO
 SERVO4_FUNCTION,4           # aileron right, CAN 2
-SERVO5_FUNCTION,19          # elevator right, CAN 2
-SERVO6_FUNCTION,3           # flap left, automatic, CAN 2. Both flaps are on one bus, so they always have the same angle
-SERVO7_FUNCTION,3           # flap right, automatic, CAN 2
-SERVO8_FUNCTION,0           # spare servo, CAN 2
+SERVO5_FUNCTION,3           # flap left, automatic, CAN 2. Both flaps are on one node, so they have the same angle
+SERVO6_FUNCTION,3           # flap right, automatic, CAN 2
+SERVO7_FUNCTION,21          # rudder, CAN 2
+SERVO13_FUNCTION,19         # elevator right, PWM on AUX 5. It works when the IO processor of the MAIN outputs stops
+SERVO14_FUNCTION,133        # clutch of the winch, PWM on AUX 6. SERVO14_MAX: the line runs free
 
-# motors: outputs 9 and 10 are the VESCs with the CAN IDs 1 and 2
-SERVO9_FUNCTION,70          # throttle, the same for both motors. Use 73 and 74 for yaw by different thrust
-SERVO10_FUNCTION,70         # throttle
+# rates of the PWM outputs
+SERVO_RATE,50               # Hz, outputs 9 and 10 must have 50 Hz for the script in the motor VESCs
+SERVO_FAST_MASK,4099        # outputs 1, 2 and 13. Output 14 has the same timer as 13, so its servo gets the fast rate too
+SERVO_FAST_RATE,333         # Hz. Only when the servos accept it, else set SERVO_FAST_MASK to 0
+
+# motors: outputs 9 and 10 are the VESCs with the CAN IDs 1 and 2. The same outputs are the PWM backup path:
+# a VESC takes its throttle from the PWM when no command comes on CAN for 0.1 s
+SERVO9_FUNCTION,73          # throttle left
+SERVO9_MIN,1100             # us, the script in the VESC has the same numbers
+SERVO9_TRIM,1100            # us
+SERVO9_MAX,1900             # us
+SERVO10_FUNCTION,74         # throttle right
+SERVO10_MIN,1100            # us
+SERVO10_TRIM,1100           # us
+SERVO10_MAX,1900            # us
+RUDD_DT_GAIN,0              # no yaw by different thrust, the gains below do not have it
 VESC_BM,768                 # outputs 9 and 10
 VESC_ID,1                   # CAN ID of the first motor, the next one has ID 2
 VESC_MODE,0                 # duty cycle: no limit in the autopilot, the VESC has the limits of current
 VESC_RATE,100               # Hz, 2 motors use 5 % of the bus
-VESC_POLES,14               # EST, magnet poles of the motor, for the speed in the telemetry
+VESC_POLES,14               # magnet poles of the motor, for the speed
+
+# one motor stops: the autopilot lets the line go, raises the flaps, limits the live motor and returns
+MSTOP_BANK,4                # deg, to the side of the live motor
+MSTOP_SPD,19.4              # m/s equivalent airspeed, 22 m/s true at 1,500 m and 35 C
+MSTOP_THR,75                # %, first limit of the live motor
+MSTOP_RUD,75                # %, EST, rudder for full throttle at MSTOP_SPD: 24 N at 0.26 m
+MSTOP_TIME,10               # s, EST, then the return flies the aircraft
+
+# full throttle 0.5 s before a catch: MAV_CMD_USER_2 in the mission or from the companion computer
+THR_OPEN_MAX,3              # s, the usual time is 2.5 s. The packs give their peak power for 5 s at most
 
 # winch that picks up the packs. The aircraft does not arm before the three values with 0 are set
 VESC_WN_ID,10               # CAN ID of its VESC. 0 is no winch
 VESC_WN_STEPS,0             # for 1 m of line: 3 x motor poles x gear ratio / circumference of the reel in m
-VESC_WN_AMPS,0              # A, motor current for about 170 N at the line: 134 N seat a pack, the clutch slips at 200 N
-VESC_WN_HOLD,0              # A, motor current for more than 200 N, so that the clutch slips and not the motor
-VESC_WN_SPEED,1             # m/s
-VESC_WN_LENGTH,15           # m, EST, 12 m for a pickup and some more for the slip of the clutch
+VESC_WN_AMPS,0              # A, motor current for a little less than 40 N at the line. The clutch slips at 40 N
+VESC_WN_HOLD,0              # A, motor current for more than 40 N, so that the clutch slips and not the motor
+VESC_WN_SPEED,2.5           # m/s, needs 63 W at the line with 25 N
+VESC_WN_LENGTH,18           # m, line at the catch. The line that slips through the clutch is not in the measured length
 
-# battery packs. No parameter has the ID of a pack
+# battery packs, two bays. No parameter has the ID of a pack
 BATT_MONITOR,33             # battery 1 is the total of all packs, it has the failsafes
-BATT2_MONITOR,34            # one pack, the first free one. Three bays need three of these
+BATT2_MONITOR,34            # one pack, the first free one
 BATT3_MONITOR,34            # one pack
-BATT4_MONITOR,34            # one pack
 BATT_CAPACITY,10000         # the packs report charge in percent, so 100 mAh are 1 %. Not the real capacity
 BATT2_CAPACITY,10000        # the same
 BATT3_CAPACITY,10000        # the same
-BATT4_CAPACITY,10000        # the same
 BATT_LOW_MAH,3000           # EST, 30 % in the total: a swap is still possible or the aircraft lands
 BATT_CRT_MAH,1500           # EST, 15 % in the total: land now
-BATT_LOW_VOLT,50            # V, the bus stays above 52 V, and the VESCs reduce the current from 50 V
-BATT_LOW_TIMER,10           # s, a load step makes a short dip to 49 V
-BATT_FS_LOW_ACT,1           # return and land: low charge, low power, a pack lost, a pack with a fault
-BATT_FS_CRT_ACT,2           # go to the landing sequence: critical charge, or no pack carries the bus
+BATT_LOW_VOLT,40            # V, EST, the bus has 41.6 V or more in steady state, and the motors get less current from 39.5 V
+BATT_LOW_TIMER,10           # s, a load step makes a short dip to 36.9 V
+BATT_FS_LOW_ACT,1           # return and land: low charge, low power, a pack lost, a pack with a fault, a cut CAN cable
+BATT_FS_CRT_ACT,2           # land: critical charge, or no pack carries the bus. Without power it glides, see AUTOLAND_GLIDE
 VESC_PACKS,2                # two packs must carry the bus before takeoff, then one can fail
-VESC_PWR_LOW,1500           # W, EST, more than cruise needs and less than one pack gives, so a swap is no failsafe
+VESC_PWR_LOW,700            # W, EST, more than the 490 W of the cruise and less than the 1,000 W of one pack, so a swap is no failsafe
 VESC_OPTIONS,1              # permits a pack release in flight. It is still refused when no other pack carries the bus
 
-# backup battery of the electronics, 4 lithium-ion cells in series. The power board reports it on CAN 2. No failsafe
-BATT5_MONITOR,8             # DroneCAN BatteryInfo
-BATT5_SERIAL_NUM,9          # battery_id in the message, so no other battery is read here
-BATT5_CAPACITY,2800         # mAh
-BATT5_ARM_VOLT,15           # V, EST, about half full. No arming below it or when the board is silent
-BATT5_LOW_VOLT,13           # V, EST, message only
+# voltage of the bus from a divider at pin 4 of POWER1. It tells a dead bus from a cut CAN cable. No failsafe
+BATT4_MONITOR,3             # analog, voltage only
+BATT4_VOLT_PIN,8            # POWER1
+BATT4_VOLT_MULT,20.96       # EST, 99.8 kOhm and 5 kOhm. Correct it one time with a meter
+BATT4_CURR_PIN,-1           # nothing
+BATT4_CAPACITY,0            # not known
+VESC_BUS_BATT,4             # the battery monitor with this voltage
+VESC_BUS_MIN,35             # V, EST, the shortest dips go to 36.9 V, and the motors have no thrust below 36 V
+
+# backup battery of the electronics, 2 LiFe cells in series, from a divider at pin 4 of POWER2. No failsafe
+BATT5_MONITOR,3             # analog, voltage only
+BATT5_VOLT_PIN,5            # POWER2
+BATT5_VOLT_MULT,3           # EST, 20 kOhm and 10 kOhm. Correct it one time with a meter
+BATT5_CURR_PIN,-1           # nothing
+BATT5_CAPACITY,0            # not known. The voltage does not show the charge: charge it before each flight day
+BATT5_ARM_VOLT,6.5          # V, EST. No arming below it
+BATT5_LOW_VOLT,6.2          # V, EST, message only
 BATT5_LOW_TIMER,10          # s
 BATT5_FS_LOW_ACT,0          # no action
 BATT5_FS_CRT_ACT,0          # no action
-
-# no analog power monitor: the values above replace the default of the board (4, analog)
 
 # TELEM1: mLRS receiver, MAVLink and RC on one port (this port is MAV2, USB is MAV1)
 SERIAL1_PROTOCOL,2          # MAVLink 2, RADIO_RC_CHANNELS needs it
@@ -97,8 +128,7 @@ BRD_SER2_RTSCTS,1           # RTS and CTS are connected
 # TELEM3: companion computer (this port is MAV4). It must use the system ID of the aircraft
 SERIAL5_PROTOCOL,2          # MAVLink 2
 SERIAL5_BAUD,921            # 921600, this port has no flow control
-MAV4_OPTIONS,32             # it can only ask for roll, height, course, speed, telemetry, and AUTO or GUIDED. All other messages are refused
-SCHED_LOOP_RATE,100         # Hz, for ATTITUDE at 50 Hz
+MAV4_OPTIONS,32             # it can only ask for roll, height, course, speed, full throttle for a pickup, telemetry, and AUTO or GUIDED. All other messages are refused
 GUIDED_TIMEOUT,1            # s, then a roll request is too old
 
 # GPS2: rangefinder that looks down
@@ -126,10 +156,59 @@ GPS_AUTO_SWITCH,1           # use the better one
 ARSPD_TYPE,8                # DroneCAN, CAN 2
 ARSPD_USE,1                 # airspeed controls the throttle
 
-# speeds
-AIRSPEED_MIN,17             # m/s, EST, a little below the 18 m/s of a battery pickup. Must be 20 % above the stall
-AIRSPEED_CRUISE,25          # m/s, cruise
-AIRSPEED_MAX,32             # m/s, EST. The default is below the cruise speed
+# control loops: half of the best gains of a model with a servo travel of +-25 deg for the full PWM range.
+# All of them are EST until a flight log agrees with the model
+SCHED_LOOP_RATE,200         # Hz
+INS_GYRO_FILTER,40          # Hz, lets more vibration through than the default. Set the notch filter for the propellers first
+RLL2SRV_TCONST,0.5          # s
+RLL_RATE_P,0.35
+RLL_RATE_I,1.6              # above the usual range. The pickups in the simulation have this value
+RLL_RATE_D,0.0076
+RLL_RATE_FF,0
+RLL_RATE_FLTD,20            # Hz
+RLL_RATE_FLTT,0             # Hz, no filter
+RLL_RATE_IMAX,0.7
+PTCH2SRV_TCONST,0.5         # s
+PTCH_RATE_P,0.27
+PTCH_RATE_I,1.3             # above the usual range, as for roll
+PTCH_RATE_D,0.0085
+PTCH_RATE_FF,0
+PTCH_RATE_FLTD,20           # Hz
+PTCH_RATE_FLTT,0            # Hz, no filter
+PTCH_RATE_IMAX,0.7
+YAW2SRV_DAMP,0.44
+YAW2SRV_INT,1
+YAW2SRV_SLIP,4
+YAW2SRV_IMAX,3000
+KFF_RDDRMIX,0.5
+SCALING_SPEED,15            # m/s, the gains are for this speed
+
+# speeds. All of them are equivalent airspeed: at 1,500 m and 35 C the true airspeed is 1.16 times higher
+AIRSPEED_STALL,15.1         # m/s, computed, two packs and no flap. One pack and flap 20 deg: 13
+AIRSPEED_MIN,17             # m/s, EST, below the 18 m/s of a pickup, which has 21 m/s true in the heat
+AIRSPEED_CRUISE,22          # m/s, 25 m/s true in the heat, near the best glide
+AIRSPEED_MAX,34             # m/s, 40 m/s true in the heat
+TRIM_THROTTLE,60            # %, EST
+THR_SLEWRATE,100            # %/s
+ROLL_LIMIT_DEG,45           # deg
+PTCH_LIM_MAX_DEG,20         # deg
+PTCH_LIM_MIN_DEG,-20        # deg
+TECS_CLMB_MAX,4             # m/s, EST
+TECS_SINK_MIN,1.7           # m/s, EST
+TECS_SINK_MAX,5             # m/s, EST
+WP_RADIUS,60                # m, EST
+WP_LOITER_RAD,90            # m, EST
+
+# landing, also without power of the motors
+LAND_FLARE_ALT,3            # m, EST
+LAND_FLARE_SEC,2.5          # s, EST
+LAND_PITCH_DEG,3            # deg, EST
+LAND_FLAP_PERCNT,100        # %, EST, flaps only for the landing. A stopped motor is worse with flaps
+LAND_DISARMDELAY,5          # s
+TECS_LAND_ARSPD,17          # m/s, EST
+AUTOLAND_GLIDE,8            # EST, m over the ground for 1 m of height without thrust. Computed 11 without the drag of the propellers and flaps. Measure it
+AUTOLAND_GL_MRG,25          # %, EST, more height than necessary, or the landing is not reachable
+AUTOLAND_GL_FIN,200         # m, EST, shortest final. It starts at 25 m or higher
 
 # loss of links: only when the ground station is silent on all links for 30 s
 FS_GCS_ENABL,1              # heartbeat of the ground station, from any link
