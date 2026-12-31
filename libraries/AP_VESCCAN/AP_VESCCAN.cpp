@@ -258,6 +258,12 @@ void AP_VESCCAN::update()
     for (uint8_t i=0; i<_num_motors; i++) {
         values[i] = throttle(_channel[i]);
     }
+    if (!hal.util->get_soft_armed()) {
+        _line_free = false;
+    }
+    if (_winch_id != 0) {
+        move_clutch();
+    }
     const bool armed = hal.util->get_soft_armed() &&
                        hal.util->safety_switch_state() != AP_HAL::Util::SAFETY_DISARMED;
     driver->set_throttle(values, _num_motors, armed);
@@ -670,9 +676,15 @@ bool AP_VESCCAN::winch_command(float action, float length, float rate)
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Winch refused: safety switch");
         return false;
     }
+    if (number == WINCH_ABANDON_LINE) {
+        // the servo works also when the controller of the winch is silent
+        _line_free = true;
+        move_clutch();
+    }
     const char *reason = nullptr;
     switch (driver->winch_command(number, length, rate)) {
     case AP_WINCH_STARTED: {
+        _line_free = number == WINCH_ABANDON_LINE;
         ap_winch w {};
         IGNORE_RETURN(winch(w));
         const char *text[] { "relaxed", "holds", "line out", "line in", "line is free" };
@@ -699,11 +711,23 @@ bool AP_VESCCAN::winch_command(float action, float length, float rate)
     return false;
 }
 
+// the servo that opens the clutch between the drum and the motor of the winch
+void AP_VESCCAN::move_clutch() const
+{
+    SRV_Channels::set_output_limit(SRV_Channel::k_winch_clutch, _line_free ? SRV_Channel::Limit::MAX : SRV_Channel::Limit::MIN);
+}
+
 bool AP_VESCCAN::release_line()
 {
     ap_winch w;
-    // a pack in its bay has its line on the reel
-    return winch(w) && w.length > 0.5f && winch_command(WINCH_ABANDON_LINE, 0, 0);
+    if (!winch(w)) {
+        return false;
+    }
+    // a pack in its bay has its line on the reel. A silent winch does not know its length
+    if (w.healthy && w.length <= 0.5f) {
+        return false;
+    }
+    return winch_command(WINCH_ABANDON_LINE, 0, 0) || SRV_Channels::function_assigned(SRV_Channel::k_winch_clutch);
 }
 
 void AP_VESCCAN::send_winch_status(const GCS_MAVLINK &link) const

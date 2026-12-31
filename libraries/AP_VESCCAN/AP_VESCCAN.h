@@ -193,6 +193,9 @@ private:
     AP_Int8 _bus_battery;
     AP_Float _bus_min;
 
+    bool _line_free;        // the clutch of the winch is open
+    void move_clutch() const;
+
     static const uint8_t MAX_MOTORS = 12;
     uint8_t _num_motors;
     uint8_t _first_id;
