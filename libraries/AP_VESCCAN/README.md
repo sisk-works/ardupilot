@@ -77,6 +77,7 @@ when `VESC_PACKS` or `VESC_PWR_LOW` is set.
 |---|---|
 | charge below `BATT_LOW_MAH`, voltage below `BATT_LOW_VOLT` | `BATT_FS_LOW_ACT` |
 | power below `VESC_PWR_LOW` for 3 s | `BATT_FS_LOW_ACT` |
+| all packs that carry the bus are hot for 3 s | `BATT_FS_LOW_ACT`, see "Heat of the packs" |
 | a pack is lost | `BATT_FS_LOW_ACT` |
 | a pack has a fault for 1 s | `BATT_FS_LOW_ACT` |
 | the bus has no power, or its state is not known, for 2 s | `BATT_FS_CRT_ACT` |
@@ -89,9 +90,35 @@ The packs report their charge in percent. The mAh values are this part of
 low charge is normal before a swap.
 
 The driver does not arm the vehicle when a motor controller is silent or has a
-fault, a pack has a fault, fewer packs than `VESC_PACKS` carry the bus, the power is
-below `VESC_PWR_LOW`, a release is not complete, another node commands the motors, or
-the winch is silent or not set.
+fault, a pack has a fault, a pack is too warm, fewer packs than `VESC_PACKS` carry the bus,
+the power is below `VESC_PWR_LOW`, a release is not complete, another node commands the
+motors, or the winch is silent or not set. A forced arm command skips these checks, and so does
+`ARMING_SKIPCHK` -1.
+
+## Heat of the packs
+
+A pack sends two bits with its state. **Not ready:** its cells are above 40 °C. **Hot:** heat
+reduces its continuous power. A pack without cell data sends both. The temperature in the messages is
+the warmest of the first three values of `BMS_TEMPS`. The fourth value is the board.
+
+| What | Result |
+|---|---|
+| a pack in its dock is not ready before arming | no arming: `Pack 104: not ready, cells have 43.5 C`, or `Pack 104: not ready, no cell data` |
+| a new pack comes in the air and is not ready | message only: `Pack 104: warm, cells have 45.0 C, fly shorter`. It comes after 2 s on the bus. The pack works |
+| a pack is hot, and another one on the bus is not | message only: `Pack 104: hot, cells have 66.0 C` |
+| all packs that carry the bus are hot | `All packs hot, cells have 66.0 C: land`, and `BATT_FS_LOW_ACT` |
+
+- A state counts after 3 s. The message and the failsafe come again only after 60 s without heat.
+- The packs give enough power for level flight for 6 minutes or more after they get hot. The power
+  that they report falls much later, because it has the short peak. So `VESC_PWR_LOW` is no
+  warning of heat.
+- **A pickup is under way:** the message is `All packs hot, cells have 66.0 C: pickup goes on`, and the
+  failsafe waits. The new pack is the help, and a return would stop the approach or fly with a
+  pack on the line. The failsafe does not come when a cool pack carries the bus after the pickup. Else it
+  comes 10 s after the hook or the pack is in, and at the latest 90 s after the message.
+  A pickup is the time from the first command for line out until the hook or a pack is in.
+- **One hot pack beside a cool one** starts no failsafe: the cool one can carry the aircraft.
+- The log message `VPCK` has the heat of each pack in `Heat`: 0 ready, 1 not ready, 2 hot.
 
 ## Bus without power
 
@@ -177,16 +204,30 @@ does this, for the throttle functions 73 (left) and 74 (right):
 In a mode where a pilot has the throttle only the line and the outputs of the dead motor
 change. The state ends with the disarm.
 
-**The line goes free always, except with a proof that nothing hangs on it.** The proof has four parts:
+**The line goes free always, except with a proof that nothing hangs on it.** The controller of the winch
+must report now, and one of these two must be true.
 
-- The winch pulled a pack into its bay: `Winch: pack 104 is in the bay`.
+The winch pulled a pack into its bay:
+
+- The message was `Winch: pack 104 is in the bay`.
 - No command for more line and no free line came after this.
-- This pack carries the bus now, so its hooks hold it in the bay.
-- The controller of the winch reports now.
+- This pack carries the bus now, so its hooks hold it in the bay. The driver knows it by its serial number.
+
+The line was not used:
+
+- No command moved the line or made it free since the autopilot started. A command to reel in
+  also ends this proof. It comes back only with a new start of the autopilot.
+- The vehicle was armed on the ground: GPS with a 3D fix and less than 3 m/s, airspeed less than 8 m/s,
+  and no start by the watchdog. A value that is missing is no proof.
+- Since then the controller of the winch was never silent for 0.5 s, and the measured length stayed
+  within 0.2 m of 0.
+
+**The line must be in when the autopilot starts. The driver can not check this.** A pack that hangs on the
+line at this time, on the ground and with a length of 0, is not found.
 
 The measured length is no proof, because line that slips through the clutch is not in it. The
 message `Winch: hook is in` is also no proof: a pack that touches the belly can stop the winch near
-the length 0. So the line also goes free when nothing hangs on it.
+the length 0. So after a pickup without a pack the line also goes free when nothing hangs on it.
 
 **When the change to RTL fails** the roll and pitch of the first part stay longer than `MSTOP_TIME`.
 ArduPlane tries RTL again each second. This ends with the RTL, or when somebody changes the mode.
@@ -262,6 +303,10 @@ winch holds:
   3 m are out it is the full reel: `Winch: hook is in`, and the length is 0 again.
 - A pack comes on the bus when the line comes in: `Winch: pack 104 is in the bay`. The
   driver knows it from the first frame of the pack, and pulls 1 s more. The length is then 0 again.
+  A pack that was on board before does not count, also when it was silent and comes back. The
+  driver keeps the serial numbers of all packs that it heard. A released pack goes off this list, and
+  arming removes the packs that are not there. A pack in a bay that never sent a frame
+  is not on the list.
 - The motor turned in `VESC_WN_LENGTH` + 6 m more than out.
 - The controller is silent for 0.5 s: `Winch: no signal, stopped`. The same when the main
   loop of the autopilot stops.
@@ -349,7 +394,7 @@ They need no VESC. `Tools/Frame_params/VESC-battery-swap-plane.param` has the va
     ./waf --targets tests/test_vesc
     Tools/autotest/autotest.py build.Plane test.Plane.VESCBus test.Plane.VESCWinch
     Tools/autotest/autotest.py test.Plane.VESCPowerLoss test.Plane.VESCGlideLanding
-    Tools/autotest/autotest.py test.Plane.VESCMotorStop test.Plane.VESCOpenThrottle
+    Tools/autotest/autotest.py test.Plane.VESCMotorStop test.Plane.VESCOpenThrottle test.Plane.VESCPackHeat
     Tools/autotest/autotest.py test.Plane.BackupBattery test.Plane.GCSLinkLost
     Tools/autotest/autotest.py test.Plane.CompanionPort test.Plane.GuidedGoAround
     libraries/AP_Rust/check-object.py ap_vesc_rust.o
