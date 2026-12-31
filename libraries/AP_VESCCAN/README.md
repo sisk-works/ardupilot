@@ -28,6 +28,8 @@ DroneCAN nodes. In the motor controllers switch on the status messages 1 and 4
 | `VESC_PACKS` | number of packs that must carry the bus before arming |
 | `VESC_PWR_LOW` | W. The packs report what they can give now. Less than this for 3 s is a low battery |
 | `VESC_OPTIONS` | bit 0 permits the release of a pack when armed |
+| `VESC_BUS_BATT` | number of a battery monitor that measures the bus voltage without CAN, see "Bus without power" |
+| `VESC_BUS_MIN` | V. Below it the motors give no thrust |
 | `VESC_WN_ID` and the other `VESC_WN_` | winch, see below |
 | `BATT_MONITOR` | 33: the total of all packs. It has the failsafes |
 | `BATT2_MONITOR`, `BATT3_MONITOR` ... | 34: one pack each, up to 8 |
@@ -77,7 +79,8 @@ when `VESC_PACKS` or `VESC_PWR_LOW` is set.
 | power below `VESC_PWR_LOW` for 3 s | `BATT_FS_LOW_ACT` |
 | a pack is lost | `BATT_FS_LOW_ACT` |
 | a pack has a fault for 1 s | `BATT_FS_LOW_ACT` |
-| no pack carries the bus for 2 s | `BATT_FS_CRT_ACT` |
+| the bus has no power, or its state is not known, for 2 s | `BATT_FS_CRT_ACT` |
+| packs and motor controllers are silent, but the bus has power | `BATT_FS_LOW_ACT` |
 | charge below `BATT_CRT_MAH`, voltage below `BATT_CRT_VOLT` | `BATT_FS_CRT_ACT` |
 | a motor controller is silent for 1 s or has a fault | message only |
 
@@ -89,6 +92,97 @@ The driver does not arm the vehicle when a motor controller is silent or has a
 fault, a pack has a fault, fewer packs than `VESC_PACKS` carry the bus, the power is
 below `VESC_PWR_LOW`, a release is not complete, another node commands the motors, or
 the winch is silent or not set.
+
+## Bus without power
+
+A silent CAN bus is not always a dead bus. When the cable is cut, the packs still carry the
+bus and the motor controllers obey the PWM of the same outputs. So the driver uses three
+sources: the frames of the packs, the voltage in the frames of the motor controllers, and
+the battery monitor `VESC_BUS_BATT`. This monitor must not use CAN 1. An example is a
+voltage divider at an analog pin.
+
+| Packs | Motor controllers | Voltage of `VESC_BUS_BATT` | Result | Motors |
+|---|---|---|---|---|
+| silent or off | silent | `VESC_BUS_MIN` or more | cut cable: `CAN cut, bus has 44.0 V: motors obey the PWM` | on |
+| silent or off | silent | less | dead: `No pack carries the bus: no thrust` | off |
+| silent or off | silent | missing | not known, handled as dead: `No pack carries the bus, voltage not known` | off |
+| silent or off | `VESC_BUS_MIN` or more | any | `Packs silent, bus has 44.0 V: motors work` | on |
+| silent or off | less | any | dead | off |
+| one carries the bus | silent | any | `Motors silent on CAN: they obey the PWM` | on |
+
+**Why a missing voltage is a dead bus:** an error in this direction costs a landing at the wrong
+place, but with control and with a flare. An error in the other direction costs the airspeed,
+because the autopilot waits for thrust that does not come. It needs two faults, because
+the vehicle does not arm without this voltage. The PWM outputs also go to zero, so a
+wrong decision has no thrust.
+
+A pack that does not report its voltage is not a pack with 0 W. The driver takes the voltage
+from another source of the table. Without one the available power is not known, and
+`VESC_PWR_LOW` has no effect.
+
+ArduPlane does this when the bus is dead and the aircraft is armed:
+
+- The throttle outputs go to zero, on CAN and on PWM. In flight they start again without the operator when
+  the bus has power: `Bus has power, motors on`. On the ground they stay at zero until the aircraft
+  is disarmed and armed again.
+- After a landing it disarms after `LAND_DISARMDELAY`: `Landed without power, disarmed`. The
+  usual disarm is a part of the mission item `NAV_LAND`, and an aircraft without power can land
+  before it.
+- With `BATT_FS_CRT_ACT` 2 and `AUTOLAND_GLIDE` it glides to a landing, see below.
+
+### Landing without thrust
+
+| Parameter | Value |
+|---|---|
+| `AUTOLAND_GLIDE` | glide ratio at `AIRSPEED_CRUISE`, without wind. 0 switches this function off. Measure it: a value that is too high makes the landing short |
+| `AUTOLAND_GL_MRG` | %, how much more height than necessary makes a landing reachable |
+| `AUTOLAND_GL_FIN` | m, shortest straight way to the landing point |
+
+The necessary height includes the way, the turns and the wind. The wind is the estimate of the
+EKF. The pitch holds the airspeed.
+
+- **A landing of the mission is reachable:** the aircraft glides to a final of this landing.
+  It flies circles when it is too high. Message: `Glide to the landing: needs 140 of 249 m`.
+- **It is not reachable:** the aircraft lands near its position, into the wind when the height permits the
+  turn, else with less turn. Message: `Landing here, heading 302`. It looks again all the time, and
+  takes the landing of the mission when the wind makes it reachable.
+- Below 10 m the wings are always level. The flare is the one of `NAV_LAND`, with `LAND_FLARE_ALT`,
+  `LAND_FLARE_SEC` and the rangefinder.
+- It does not know the ground. Obstacles and slopes are not in the calculation.
+- The touchdown can be far behind the landing point: the margin becomes distance. 45
+  simulated landings had random positions and wind. 14 of them reached the landing, 135 to 731 m
+  from its point, half of these less than 260 m.
+- When the bus has power again the aircraft flies the landing of the mission with thrust.
+
+## Stop of one motor
+
+The driver compares the speed, the duty cycle and the current of two motors. A motor that loses its
+speed below what its duty cycle gives, while the other one runs, is stopped. It finds this in 0.06 to
+0.2 s with status frames at 50 Hz. These are not a stop: a throttle command of
+zero, a silent controller, and a frame without a speed value.
+
+The message is `VESC: motor 1 (ID 1) stopped`. With `MSTOP_BANK` more than 0 ArduPlane also
+does this, for the throttle functions 73 (left) and 74 (right):
+
+| | |
+|---|---|
+| line of the winch | free, when more than 0.5 m are out |
+| flaps | up, but not in a landing |
+| throttle | the dead motor gets zero. The live motor starts with the limit `MSTOP_THR`. The limit goes down when the ailerons or the rudder are near their end, and slowly up when they are not |
+| rudder | `MSTOP_RUD` % for full throttle at `MSTOP_SPD`, less for less throttle, more for less airspeed |
+| roll and pitch | for `MSTOP_TIME`: `MSTOP_BANK` to the live side, and the pitch holds `MSTOP_SPD` |
+| mode | RTL, but not in a landing |
+
+In a mode where a pilot has the throttle only the line and the outputs of the dead motor
+change. The state ends with the disarm.
+
+## Throttle before a pickup
+
+A pack at the hook slows the aircraft before the speed controller can react.
+`MAV_CMD_USER_2` gives full throttle for param1 seconds (0 is 2.5 s). Put it 0.5 s before
+the catch, as a mission item or as a command. It is permitted on the port of a companion
+computer. It ends by itself after `THR_OPEN_MAX` seconds at most. The next one is refused for 4
+times the time of the last one. `THR_OPEN_MAX` 0 switches it off.
 
 ## Release of a pack
 
@@ -132,6 +226,14 @@ goes on with the next item at once:
 | 2 | param4 m/s: positive is out to `VESC_WN_LENGTH`, negative is in to the end |
 | 5 | hold |
 | 6 | in to the end |
+| 8 | the line is free: the motor has a current of 0 A, and the clutch opens |
+
+A servo with `SERVOn_FUNCTION` 133 opens the clutch between the reel and the motor. Its `MAX` is
+the open clutch, its `MIN` the closed one. It works also when the controller of the winch is silent. The
+next other movement closes the clutch.
+
+With 0 the driver sends nothing. Then the timeout brake of the controller holds the line. Use 8
+to let the line go.
 
 Nothing moves after a start before a command comes. These end a movement, and then the
 winch holds:
@@ -167,9 +269,13 @@ driver waits, and it does not arm.
 
 They need no VESC. `Tools/Frame_params/VESC-battery-swap-plane.param` has the values.
 
-- **Backup battery of the electronics:** `BATT5_MONITOR` 8 reads the DroneCAN message
-  `BatteryInfo` with the battery ID `BATT5_SERIAL_NUM`. ArduPilot does not arm when it is
-  missing or below `BATT5_ARM_VOLT`. In flight it gives only a message.
+- **Backup battery of the electronics:** `BATT5_MONITOR` 3 measures its voltage at an analog pin. ArduPilot
+  does not arm when it is below `BATT5_ARM_VOLT`. In flight it gives only a message. With a
+  DroneCAN battery monitor use 8 and `BATT5_SERIAL_NUM`.
+- **Two rates for the PWM outputs:** `SERVO_FAST_MASK` and `SERVO_FAST_RATE` give digital servos a fast
+  rate, and `SERVO_RATE` stays 50 Hz for the motor controllers. Outputs with the same timer
+  always have the same rate. On a Pixhawk 6C these are 1 and 2, 3 and 4, 5 to 8, 9 to 12, 13
+  and 14, 15 and 16.
 - **One of two links is lost:** `MAV2: ground station lost` after 5 s without a heartbeat
   of the ground station, and `MAV2: ground station is back`. The number is the one of the
   `MAVn_` parameters. The message comes only when another link still works. It
@@ -185,6 +291,7 @@ They need no VESC. `Tools/Frame_params/VESC-battery-swap-plane.param` has the va
   | `SET_MESSAGE_INTERVAL`, `GET_MESSAGE_INTERVAL`, `REQUEST_MESSAGE` | telemetry. `REQUEST_DATA_STREAM` is refused, because it changes parameters |
   | `SET_ATTITUDE_TARGET` | only roll |
   | `GUIDED_CHANGE_ALTITUDE`, `GUIDED_CHANGE_HEADING` | |
+  | `MAV_CMD_USER_2` | full throttle before a pickup, only in AUTO and GUIDED |
   | `GUIDED_CHANGE_SPEED` | airspeed from `AIRSPEED_MIN` to `AIRSPEED_MAX`, only in GUIDED |
   | `DO_SET_MODE` to AUTO | from GUIDED or AUTO. From GUIDED it starts at `GUIDED_GA_TAG`, see below |
   | `DO_SET_MODE` to GUIDED | from AUTO or GUIDED. Not in a takeoff, a landing, a low go-around, a failsafe or a breach of the fence |
@@ -214,6 +321,8 @@ They need no VESC. `Tools/Frame_params/VESC-battery-swap-plane.param` has the va
     libraries/AP_Rust/vesc-core: cargo test
     ./waf --targets tests/test_vesc
     Tools/autotest/autotest.py build.Plane test.Plane.VESCBus test.Plane.VESCWinch
+    Tools/autotest/autotest.py test.Plane.VESCPowerLoss test.Plane.VESCGlideLanding
+    Tools/autotest/autotest.py test.Plane.VESCMotorStop test.Plane.VESCOpenThrottle
     Tools/autotest/autotest.py test.Plane.BackupBattery test.Plane.GCSLinkLost
     Tools/autotest/autotest.py test.Plane.CompanionPort test.Plane.GuidedGoAround
     libraries/AP_Rust/check-object.py ap_vesc_rust.o
