@@ -20,6 +20,9 @@ public:
     // after the mode set the demands for the attitude, on each loop
     void update();
 
+    // the largest bank angle, for the whole time with a stopped motor
+    void limit_roll(int32_t &roll_limit_cd) const;
+
     // the stopped motor has no throttle until the next arm command
     void mix(float &left, float &right) const;
 
@@ -38,14 +41,18 @@ private:
     AP_Int8 throttle;
     AP_Int8 rudder;
     AP_Float time_s;
+    AP_Float bank_max_deg;
 
     // the first part: the reaction has the attitude
     bool holds_attitude() const;
+    void start_return();
 
     int8_t live;            // side of the motor that works: 1 right, -1 left, 0 both
     bool found;             // one motor stopped
     bool reacts;            // the autopilot had the throttle at the stop
     uint32_t start_ms;
+    const class Mode *no_return;    // the return did not work from this mode
+    uint32_t return_ms;     // time of the last try
     float limit;            // % of the throttle
 };
 

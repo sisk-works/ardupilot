@@ -281,12 +281,14 @@ bool Plane::set_mode(Mode &new_mode, const ModeReason reason)
 #endif  // HAL_QUADPLANE_ENABLED
 
 #if AP_FENCE_ENABLED
-    // may not be allowed to change mode if recovering from fence breach
+    // may not be allowed to change mode if recovering from fence breach.
+    // The return after the stop of a motor is also a way out of the breach
     if (hal.util->get_soft_armed() &&
         fence.enabled() &&
         fence.option_enabled(AC_Fence::OPTIONS::DISABLE_MODE_CHANGE) &&
         fence.get_breaches() &&
         in_fence_recovery() &&
+        reason != ModeReason::MOTOR_STOP &&
         !mode_reason_is_landing_sequence(reason)) {
         gcs().send_text(MAV_SEVERITY_NOTICE,"Mode change to %s denied, in fence recovery", new_mode.name());
         AP_Notify::events.user_mode_change_failed = 1;

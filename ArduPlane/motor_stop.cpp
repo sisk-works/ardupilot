@@ -61,6 +61,14 @@ const AP_Param::GroupInfo MotorStop::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("TIME", 5, MotorStop, time_s, 10),
 
+    // @Param: BANK_MAX
+    // @DisplayName: Motor stop largest bank angle
+    // @Description: Limit for the bank angle in modes with automatic throttle, from the stop of a motor to the disarm. One motor has less thrust for the drag of a turn. ROLL_LIMIT_DEG applies when it is less. 0 is no other limit than ROLL_LIMIT_DEG
+    // @Units: deg
+    // @Range: 0 45
+    // @User: Standard
+    AP_GROUPINFO("BANK_MAX", 6, MotorStop, bank_max_deg, 20),
+
     AP_GROUPEND
 };
 
@@ -71,9 +79,35 @@ MotorStop::MotorStop()
 
 bool MotorStop::holds_attitude() const
 {
-    return active() && AP_HAL::millis() - start_ms < time_s * 1000 &&
+    return active() && (no_return != nullptr || AP_HAL::millis() - start_ms < time_s * 1000) &&
            plane.control_mode->does_auto_throttle() && !plane.landing.is_on_approach() && !plane.landing.is_flaring() &&
            !plane.power_loss.motors_locked;
+}
+
+void MotorStop::limit_roll(int32_t &roll_limit_cd) const
+{
+    if (found && is_positive(bank_max_deg) && plane.control_mode->does_auto_throttle()) {
+        roll_limit_cd = MIN(roll_limit_cd, int32_t(bank_max_deg * 100));
+    }
+}
+
+/*
+  a mode for two motors must not get the aircraft back without a word: without
+  the return the attitude of the reaction stays, until the return works or
+  somebody changes the mode
+ */
+void MotorStop::start_return()
+{
+    const Mode *mode = plane.control_mode;
+    return_ms = AP_HAL::millis();
+    if (plane.set_mode(plane.mode_rtl, ModeReason::MOTOR_STOP)) {
+        no_return = nullptr;
+        return;
+    }
+    if (no_return == nullptr) {
+        gcs().send_text(MAV_SEVERITY_CRITICAL, "Motor stop: no RTL, flies straight, change mode");
+    }
+    no_return = mode;
 }
 
 void MotorStop::update()
@@ -83,6 +117,7 @@ void MotorStop::update()
     if (!plane.arming.is_armed() || !is_positive(bank_deg) || vesc == nullptr || !vesc->supply(supply)) {
         found = false;
         live = 0;
+        no_return = nullptr;
         return;
     }
     if (!found && supply.stopped <= 1 && plane.is_flying()) {
@@ -106,7 +141,15 @@ void MotorStop::update()
         gcs().send_text(MAV_SEVERITY_CRITICAL, "%s motor stopped%s", live == 0 ? "One" : (live > 0 ? "Left" : "Right"),
                         line ? ", line released" : "");
         if (active() && plane.flight_stage != AP_FixedWing::FlightStage::LAND && !plane.mission.get_in_landing_sequence_flag()) {
-            IGNORE_RETURN(plane.set_mode(plane.mode_rtl, ModeReason::MOTOR_STOP));
+            start_return();
+        }
+    }
+    if (no_return != nullptr) {
+        // the end of a fence breach also changes the mode, but this is not a decision of a person
+        if (plane.control_mode != no_return && plane.control_mode_reason != ModeReason::FENCE_RETURN_PREVIOUS_MODE) {
+            no_return = nullptr;
+        } else if (AP_HAL::millis() - return_ms >= 1000) {
+            start_return();
         }
     }
     if (!holds_attitude()) {
@@ -153,7 +196,9 @@ void MotorStop::add_rudder() const
     const float target = is_positive(speed) ? speed.get() : float(plane.aparm.airspeed_cruise);
     // the moment of the rudder grows with the square of the airspeed
     const float scale = constrain_float(sq(target / MAX(airspeed, 1)), 0, 4);
-    const float part = rudder * 0.01f * SRV_Channels::get_output_scaled(SRV_Channel::k_throttle) * 0.01f * scale;
+    // the output of the last loop has all limits, k_throttle has not at this place
+    const float throttle_out = SRV_Channels::get_output_scaled(live > 0 ? SRV_Channel::k_throttleRight : SRV_Channel::k_throttleLeft);
+    const float part = rudder * 0.01f * throttle_out * 0.01f * scale;
     // the live motor at the right side turns the nose to the left
     const float value = SRV_Channels::get_output_scaled(SRV_Channel::k_rudder) + live * part * SERVO_MAX;
     SRV_Channels::set_output_scaled(SRV_Channel::k_rudder, constrain_float(value, -SERVO_MAX, SERVO_MAX));

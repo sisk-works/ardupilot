@@ -191,6 +191,9 @@ void Plane::ahrs_update()
         roll_limit_cd *= ahrs.cos_pitch();
         pitch_limit_min *= fabsf(ahrs.cos_roll());
     }
+#if AP_VESCCAN_ENABLED
+    g2.motor_stop.limit_roll(roll_limit_cd);
+#endif
 
     // updated the summed gyro used for ground steering and
     // auto-takeoff. Dot product of DCM.c with gyro vector gives earth
