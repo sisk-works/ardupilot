@@ -1571,6 +1571,12 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         break;
 
 #if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_2:                                // full throttle before a pickup
+        if (isnan(packet.param1) || packet.param1 < 0 || packet.param1 > 100) {
+            return MAV_MISSION_INVALID_PARAM1;
+        }
+        cmd.p1 = lrintf(packet.param1 * 10);            // 0.1 s
+        break;
     case MAV_CMD_USER_1:                                // release a battery pack. The code in param2 is always the same
         switch (AP_VESCCAN::check_release_params(packet.param1, packet.param2)) {
         case 0:
@@ -2141,6 +2147,9 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         break;
 
 #if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_2:
+        packet.param1 = cmd.p1 * 0.1f;
+        break;
     case MAV_CMD_USER_1:
         packet.param1 = cmd.p1;
         packet.param2 = AP_VESCCAN::RELEASE_CODE;
@@ -3238,6 +3247,8 @@ const char *AP_Mission::Mission_Command::type() const
 #if AP_VESCCAN_ENABLED
     case MAV_CMD_USER_1:
         return "ReleasePack";
+    case MAV_CMD_USER_2:
+        return "OpenThrottle";
 #endif
     case MAV_CMD_DO_JUMP:
         return "Jump";

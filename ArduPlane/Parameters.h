@@ -605,6 +605,8 @@ public:
 
 #if AP_VESCCAN_ENABLED
     MotorStop motor_stop;
+    // longest time of the full throttle before a pickup, see throttle_open.cpp
+    AP_Float throttle_open_max;
 #endif
 };
 

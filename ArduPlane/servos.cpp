@@ -58,7 +58,7 @@ void Plane::throttle_slew_limit()
     }
 #endif
 #if AP_VESCCAN_ENABLED
-    if (g2.motor_stop.active()) {
+    if (throttle_is_open() || g2.motor_stop.active()) {
         slewrate = 0;
     }
 #endif
@@ -601,6 +601,13 @@ float Plane::apply_throttle_limits(float throttle_in)
                 min_throttle = MAX(min_throttle, aparm.throttle_cruise.get());
             }
         }
+    }
+#endif
+
+#if AP_VESCCAN_ENABLED
+    if (throttle_is_open()) {
+        max_throttle = aparm.takeoff_throttle_max != 0 ? aparm.takeoff_throttle_max.get() : aparm.throttle_max.get();
+        min_throttle = max_throttle;
     }
 #endif
 

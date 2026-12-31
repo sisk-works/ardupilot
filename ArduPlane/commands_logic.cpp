@@ -154,6 +154,12 @@ bool Plane::start_command(const AP_Mission::Mission_Command& cmd)
     case MAV_CMD_DO_LAND_START:
         break;
 
+#if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_2:
+        IGNORE_RETURN(open_throttle(cmd.p1 * 0.1f));
+        break;
+#endif
+
     case MAV_CMD_DO_AUTOTUNE_ENABLE:
         autotune_enable(cmd.p1);
         break;
@@ -324,6 +330,9 @@ bool Plane::verify_command(const AP_Mission::Mission_Command& cmd)        // Ret
     case MAV_CMD_DO_LAND_START:
     case MAV_CMD_DO_FENCE_ENABLE:
     case MAV_CMD_DO_AUTOTUNE_ENABLE:
+#if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_2:
+#endif
     case MAV_CMD_DO_SET_CAM_TRIGG_DIST:
     case MAV_CMD_DO_SET_ROI_LOCATION:
     case MAV_CMD_DO_SET_ROI_NONE:

@@ -1114,6 +1114,14 @@ private:
     void update_power_loss();
     bool power_loss_in_flight();
     void disarm_after_power_loss();
+
+    // throttle_open.cpp
+    struct {
+        uint32_t start_ms;
+        uint32_t time_ms;       // 0 before the first one
+    } throttle_open;
+    bool open_throttle(float seconds);
+    bool throttle_is_open() const;
 #endif
     bool trigger_land_abort(const float climb_to_alt_m);
     void get_osd_attitude_rad(float &roll, float &pitch, float &yaw) override;

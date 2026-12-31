@@ -1358,6 +1358,14 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     // @Group: MSTOP_
     // @Path: motor_stop.cpp
     AP_SUBGROUPINFO(motor_stop, "MSTOP_", 46, ParametersG2, MotorStop),
+
+    // @Param: THR_OPEN_MAX
+    // @DisplayName: Longest time of the full throttle before a pickup
+    // @Description: The command MAV_CMD_USER_2 opens the throttle to TKOFF_THR_MAX for the seconds in its first parameter (0 is 2.5 s), but not longer than this. It is for the moment before a hook catches a load. The next one is possible after a pause of 4 times the last time. It works in flight in the modes with automatic throttle, as a mission item and as a command. 0 refuses the command
+    // @Units: s
+    // @Range: 0 10
+    // @User: Standard
+    AP_GROUPINFO("THR_OPEN_MAX", 47, ParametersG2, throttle_open_max, 0),
 #endif
 
     AP_GROUPEND

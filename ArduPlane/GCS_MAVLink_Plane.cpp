@@ -728,6 +728,11 @@ MAV_RESULT GCS_MAVLINK_Plane::handle_command_int_packet(const mavlink_command_in
 {
     switch(packet.command) {
 
+#if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_2:
+        return plane.open_throttle(packet.param1) ? MAV_RESULT_ACCEPTED : MAV_RESULT_TEMPORARILY_REJECTED;
+#endif
+
     case MAV_CMD_DO_AUTOTUNE_ENABLE:
         return handle_MAV_CMD_DO_AUTOTUNE_ENABLE(packet);
 
@@ -1034,6 +1039,11 @@ bool GCS_MAVLINK_Plane::companion_may_command(uint16_t command, float param1, fl
     case MAV_CMD_GUIDED_CHANGE_HEADING:
         // these do nothing in other modes
         return true;
+#if AP_VESCCAN_ENABLED
+    case MAV_CMD_USER_2:
+        // full throttle before a pickup. It ends by itself
+        return plane.control_mode == &plane.mode_auto || plane.control_mode == &plane.mode_guided;
+#endif
     case MAV_CMD_DO_SET_MODE: {
         // the operator and the failsafes can take the aircraft away with any other mode
         if ((plane.control_mode != &plane.mode_auto && plane.control_mode != &plane.mode_guided) ||
