@@ -16,23 +16,54 @@ struct Pack {
     amps: f32,
     max: f32,
     soc: f32,
+    /// °C, three sensors at the cells and one on the board
+    temps: [f32; 4],
+    ready: bool,
+    hot: bool,
 }
 
 impl Pack {
     fn new(id: u8, serial: u32) -> Self {
-        Self { id, serial, state: PackState::Sharing, leaving: false, amps: 20.0, max: 89.0, soc: 0.8 }
+        Self {
+            id,
+            serial,
+            state: PackState::Sharing,
+            leaving: false,
+            amps: 20.0,
+            max: 89.0,
+            soc: 0.8,
+            temps: [20.0, 25.0, 24.0, 60.0],
+            ready: true,
+            hot: false,
+        }
+    }
+
+    /// The bits follow from the warmest cell
+    fn heat(&mut self, celsius: f32) {
+        self.temps[1] = celsius;
+        (self.ready, self.hot) = (celsius <= 40.0, celsius >= 65.0);
     }
 
     fn share(&self) -> Frame {
         let i = if self.state == PackState::Sharing { self.amps } else { 0.0 };
         let s = self.serial.to_be_bytes();
-        let state = self.state as u8 | if self.leaving { 0x80 } else { 0 };
+        let bit = |on: bool, b: u8| if on { b } else { 0 };
+        let state = self.state as u8 | bit(self.leaving, 0x80) | bit(!self.ready, 0x40) | bit(self.hot, 0x20);
         Frame::new(cmd::PACK_SHARE, self.id).i16(i, 100.0).u16(self.max, 100.0).bytes(&s[1..]).u8(state)
     }
 }
 
+/// The winch with the CAN ID 3. It obeys the speed commands
+struct Reel {
+    line: f32,
+    speed: f32,
+    /// The line does not come in more
+    stop: f32,
+}
+
 struct World {
     now: u32,
+    reel: Option<Reel>,
     bus: Bus,
     limits: Limits,
     packs: Vec<Pack>,
@@ -56,6 +87,7 @@ impl World {
         let limits = Limits { power: 3000.0, v_bus: -1.0, v_min: 35.0, packs: 2, slots: 3, ..Limits::default() };
         Self {
             now,
+            reel: None,
             bus,
             limits,
             packs: packs.to_vec(),
@@ -84,6 +116,11 @@ impl World {
                     if !self.no_volts {
                         self.bus.receive(&Frame::new(cmd::BMS_V_TOT, p.id).f32_auto(38.0).f32_auto(56.0), now);
                     }
+                    if now % 1000 == 0 {
+                        let [a, b, c, board] = p.temps;
+                        self.bus.receive(&Frame::new(cmd::BMS_TEMPS, p.id).bytes(&[0, 4]).i16(a, 100.0).i16(b, 100.0).i16(c, 100.0), now);
+                        self.bus.receive(&Frame::new(cmd::BMS_TEMPS, p.id).bytes(&[3, 4]).i16(board, 100.0), now);
+                    }
                     self.bus.receive(&Frame::new(cmd::BMS_I, p.id).f32_auto(p.amps * 1.5).f32_auto(p.amps * 1.5), now);
                     let soc = (p.soc * 255.0) as u8;
                     self.bus.receive(&Frame::new(cmd::BMS_SOC_SOH_TEMP_STAT, p.id).bytes(&[15, 0, 15, 0, soc, 255, 30, 0]), now);
@@ -98,6 +135,14 @@ impl World {
                     if self.v_in > 0.0 {
                         self.bus.receive(&Frame::new(cmd::STATUS_5, *id).bytes(&[0; 4]).i16(self.v_in, 10.0).bytes(&[0; 2]), now);
                     }
+                }
+            }
+            if let Some(r) = &mut self.reel {
+                let line = (r.line + r.speed * 0.001).max(r.stop);
+                let speed = (line - r.line) * 1000.0;
+                r.line = line;
+                if now % 20 == 0 {
+                    winch_status(self, line, speed);
                 }
             }
             if let Some(f) = self.bus.next_frame(now) {
@@ -122,6 +167,15 @@ impl World {
             let p = self.packs.iter_mut().find(|p| p.id == f.id()).unwrap();
             p.state = if p.state == PackState::Sharing { PackState::Leave } else { PackState::Released };
             p.leaving = true;
+        } else if let (3, Some(r)) = (f.id(), &mut self.reel) {
+            match f.cmd() {
+                Some(cmd::SET_RPM) => r.speed = f.reader().i32().unwrap() as f32 / 10_000.0,
+                Some(winch::HANDBRAKE | cmd::SET_CURRENT) => r.speed = 0.0,
+                Some(SHORT_BUFFER) => {
+                    self.bus.receive(&Frame::new(SHORT_BUFFER, OWN_ID).bytes(&[3, 1, 50, 0, 0, 0x80, 0, 0]), self.now);
+                }
+                _ => {}
+            }
         } else if f.cmd() == Some(SHORT_BUFFER) && self.motors.contains(&f.id()) {
             self.bus.receive(&Frame::new(SHORT_BUFFER, OWN_ID).bytes(&[f.id(), 1, 50, 0, 0, 0x80, 0, self.fault]), self.now);
         }
@@ -585,6 +639,360 @@ fn the_winch_pulls_a_pack_into_its_bay() {
     assert_eq!(w.alarms, []);
 }
 
+/// Two packs carry the bus, the hook is on the reel, and the vehicle was armed on the ground
+fn flying_with_a_winch() -> World {
+    let mut w = World::new(u32::MAX - 4000, &[Pack::new(104, 11), Pack::new(110, 22)]);
+    w.bus.configure(&[1, 2, 3]);
+    w.limits.winch = WINCH;
+    w.limits.ground = true;
+    w.reel = Some(Reel { line: 0.0, speed: 0.0, stop: 0.0 });
+    w.run(2000);
+    assert_eq!(w.bus.check(&w.limits, w.now).refusal, Refusal::None);
+    assert!(!w.bus.winch_empty(w.now));
+    w.limits.armed = true;
+    w.run(300);
+    w.limits.ground = false;
+    w.take();
+    w
+}
+
+fn command(w: &mut World, action: u8, length: f32) {
+    assert_eq!(w.bus.winch_command(action, length, 0.0, w.now), winch::Answer::Started);
+}
+
+/// A new pack comes into its bay, and carries the bus after `ms`
+fn dock(w: &mut World, pack: Pack, ms: u32) {
+    w.packs.push(Pack { state: PackState::Check, ..pack });
+    w.run(ms);
+    w.packs.last_mut().unwrap().state = PackState::Sharing;
+}
+
+#[test]
+fn a_warm_pack_does_not_take_off() {
+    let mut w = flying();
+    w.limits.armed = false;
+    let mut check = |ready, warmest| {
+        w.packs[1].ready = ready;
+        w.packs[1].temps = [12.0, warmest, 31.0, 70.0];
+        w.run(1100);
+        let c = w.bus.check(&w.limits, w.now);
+        (c.refusal, c.id, c.value)
+    };
+    assert_eq!(check(true, 40.0), (Refusal::None, 0, 0));
+    assert_eq!(check(false, 40.1), (Refusal::PackWarm, 110, 401));
+    assert_eq!(check(false, 67.0), (Refusal::PackWarm, 110, 670));
+    // the cells are cool, so the reason is another one: no cell data. The board does not count
+    assert_eq!(check(false, 25.0), (Refusal::PackWarm, 110, 0));
+    assert_eq!(check(false, -20.0), (Refusal::PackWarm, 110, 0));
+    assert_eq!(check(true, 25.0), (Refusal::None, 0, 0));
+    // a pack that does not carry the bus also counts, and one that is out of its dock does not
+    w.packs.push(Pack { state: PackState::Match, ready: false, ..Pack::new(107, 33) });
+    w.run(100);
+    let c = w.bus.check(&w.limits, w.now);
+    assert_eq!((c.refusal, c.id), (Refusal::PackWarm, 107));
+    w.packs.pop();
+    w.run(300);
+    assert_eq!(w.bus.check(&w.limits, w.now).refusal, Refusal::None);
+}
+
+#[test]
+fn a_warm_pack_that_comes_in_the_air_is_only_told() {
+    let mut w = flying();
+    // no cell data in the first moment
+    let mut new = Pack { ready: false, hot: true, ..Pack::new(107, 33) };
+    dock(&mut w, new, 500);
+    w.packs[2].heat(38.0);
+    w.run(5000);
+    assert_eq!(w.take(), [(What::PackFound, 107, 2)]);
+    // it gets warm in its work: this is normal
+    w.packs[2].heat(50.0);
+    w.run(5000);
+    assert_eq!(w.take(), []);
+    // the next one is warm when it comes
+    new = Pack::new(108, 44);
+    new.heat(45.0);
+    dock(&mut w, new, 500);
+    w.run(20_000);
+    assert_eq!(w.take(), [(What::PackFound, 108, NOTHING), (What::PackWarm, 108, 0)]);
+    assert_eq!(w.bus.packs().total(w.now).sharing, 4);
+    // it comes back after a time without a frame, and it is not new
+    let pack = w.packs.pop().unwrap();
+    w.run(12_000);
+    w.packs.push(pack);
+    w.run(5000);
+    assert!(!w.take().contains(&(What::PackWarm, 108, 0)));
+    assert_eq!(w.alarms, [Alarm::PackLost]);
+}
+
+#[test]
+fn hot_packs() {
+    let mut w = flying();
+    // a short change
+    for _ in 0..5 {
+        w.packs.iter_mut().for_each(|p| p.heat(66.0));
+        w.run(2500);
+        w.packs.iter_mut().for_each(|p| p.heat(64.0));
+        w.run(1000);
+    }
+    assert_eq!((w.take(), &w.alarms[..]), (vec![], &[][..]));
+    // one is hot beside a cool one
+    w.packs[1].heat(66.0);
+    w.run(20_000);
+    assert_eq!((w.take(), &w.alarms[..]), (vec![(What::PackHot, 110, 0)], &[][..]));
+    // both, one message and one alarm, also when the heat goes and comes
+    w.packs[0].heat(65.0);
+    w.run(3500);
+    assert_eq!((w.take(), &w.alarms[..]), (vec![(What::AllHot, 0, 0)], &[Alarm::Hot][..]));
+    for _ in 0..5 {
+        w.packs.iter_mut().for_each(|p| p.heat(64.0));
+        w.run(20_000);
+        w.packs.iter_mut().for_each(|p| p.heat(66.0));
+        w.run(20_000);
+    }
+    assert_eq!((w.take(), w.alarms.len()), (vec![], 1));
+    // cool for a long time, then hot again
+    w.packs.iter_mut().for_each(|p| p.heat(50.0));
+    w.run(61_000);
+    w.packs.iter_mut().for_each(|p| p.heat(66.0));
+    w.run(4000);
+    assert_eq!((w.take(), w.alarms.len()), (vec![(What::AllHot, 0, 0)], 2));
+}
+
+#[test]
+fn the_cool_pack_goes_and_the_hot_one_stays() {
+    let mut w = flying();
+    w.packs[1].heat(66.0);
+    w.run(5000);
+    w.take();
+    assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
+    w.run(5000);
+    assert!(w.take().contains(&(What::AllHot, 0, 0)));
+    assert_eq!(w.alarms, [Alarm::Hot]);
+    // no message on the ground
+    w.limits.armed = false;
+    w.run(70_000);
+    assert_eq!((w.take(), w.alarms.len()), (vec![], 1));
+}
+
+#[test]
+fn the_failsafe_of_hot_packs_waits_for_a_pickup() {
+    // the new pack is cool: no failsafe
+    let mut w = flying_with_a_winch();
+    command(&mut w, winch::action::LENGTH, 10.0);
+    w.run(12_000);
+    w.take();
+    w.packs.iter_mut().for_each(|p| p.heat(66.0));
+    w.run(20_000);
+    assert_eq!((w.take(), &w.alarms[..]), (vec![(What::AllHot, 0, 1)], &[][..]));
+    command(&mut w, winch::action::RETRACT, 0.0);
+    w.reel.as_mut().unwrap().stop = -2.0;
+    w.run(11_000);
+    // the pack needs 5 s in its bay before it carries the bus
+    dock(&mut w, Pack::new(107, 33), 5000);
+    w.run(30_000);
+    assert_eq!((w.take(), &w.alarms[..]), (vec![(What::PackFound, 107, 2), (What::WinchPack, 107, 0)], &[][..]));
+    // the new pack fails at once, and the hot ones are alone
+    w.packs[2].leaving = true;
+    w.run(300);
+    assert_eq!(w.alarms, [Alarm::Hot]);
+
+    // the hook comes in without a pack
+    let mut w = flying_with_a_winch();
+    command(&mut w, winch::action::LENGTH, 10.0);
+    w.packs.iter_mut().for_each(|p| p.heat(66.0));
+    w.run(20_000);
+    command(&mut w, winch::action::RETRACT, 0.0);
+    w.run(20_000);
+    assert_eq!(w.alarms, []);
+    w.run(10_000);
+    assert_eq!(w.alarms, [Alarm::Hot]);
+
+    // the line stays out: the failsafe comes after 90 s
+    let mut w = flying_with_a_winch();
+    command(&mut w, winch::action::LENGTH, 10.0);
+    w.packs.iter_mut().for_each(|p| p.heat(66.0));
+    w.run(92_000);
+    assert_eq!(w.alarms, []);
+    w.run(2000);
+    assert_eq!(w.alarms, [Alarm::Hot]);
+
+    // a free line is not a pickup
+    let mut w = flying_with_a_winch();
+    command(&mut w, winch::action::LENGTH, 10.0);
+    w.run(3000);
+    command(&mut w, winch::action::ABANDON_LINE, 0.0);
+    w.run(11_000);
+    w.packs.iter_mut().for_each(|p| p.heat(66.0));
+    w.run(3500);
+    assert_eq!(w.alarms, [Alarm::Hot]);
+}
+
+#[test]
+fn a_line_that_was_not_used_is_empty() {
+    let mut w = flying_with_a_winch();
+    w.run(60_000);
+    assert!(w.bus.winch_empty(w.now));
+    // these do not move the line
+    for action in [winch::action::HOLD, winch::action::RELAXED] {
+        command(&mut w, action, 0.0);
+        w.run(500);
+        assert!(w.bus.winch_empty(w.now));
+    }
+    assert_eq!(w.bus.winch_command(winch::action::LENGTH, 99.0, 0.0, w.now), winch::Answer::TooLong);
+    assert!(w.bus.winch_empty(w.now));
+    // the proof ends at once with a command, and it does not come back with the hook, a landing or a new flight
+    for (action, length) in [(winch::action::LENGTH, 5.0), (winch::action::RETRACT, 0.0), (winch::action::ABANDON_LINE, 0.0)] {
+        let mut w = flying_with_a_winch();
+        command(&mut w, action, length);
+        assert!(!w.bus.winch_empty(w.now));
+        w.run(6000);
+        command(&mut w, winch::action::RETRACT, 0.0);
+        w.run(12_000);
+        assert!(w.bus.winch().0.full() && !w.bus.winch_empty(w.now));
+        w.limits.armed = false;
+        w.run(1000);
+        (w.limits.armed, w.limits.ground) = (true, true);
+        w.run(1000);
+        assert!(!w.bus.winch_empty(w.now));
+    }
+}
+
+#[test]
+fn what_ends_the_proof_of_a_line_that_was_not_used() {
+    // the controller of the winch started again
+    let mut w = flying_with_a_winch();
+    let reel = w.reel.take();
+    w.run(700);
+    w.reel = reel;
+    w.run(2000);
+    assert!(w.bus.winch().1.is_some() && !w.bus.winch_empty(w.now));
+    // something pulls the line out
+    let mut w = flying_with_a_winch();
+    w.reel.as_mut().unwrap().line = 0.5;
+    w.run(200);
+    w.reel.as_mut().unwrap().line = 0.0;
+    w.run(200);
+    assert!(!w.bus.winch_empty(w.now));
+    // the autopilot started again in the air: a pack can hang on the line, also with a length near 0
+    for (ground, line) in [(false, 0.0), (true, 0.5), (true, -0.5)] {
+        let mut w = World::new(0, &[Pack::new(104, 11), Pack::new(110, 22)]);
+        w.bus.configure(&[1, 2, 3]);
+        (w.limits.winch, w.limits.ground) = (WINCH, ground);
+        w.reel = Some(Reel { line, speed: 0.0, stop: -9.0 });
+        w.run(2000);
+        w.limits.armed = true;
+        w.run(300);
+        w.limits.ground = true;
+        w.run(2000);
+        assert!(!w.bus.winch_empty(w.now));
+    }
+    // the winch was silent at the time of arming
+    let mut w = World::new(0, &[Pack::new(104, 11), Pack::new(110, 22)]);
+    w.bus.configure(&[1, 2, 3]);
+    (w.limits.winch, w.limits.ground, w.limits.armed) = (WINCH, true, true);
+    w.run(2000);
+    w.reel = Some(Reel { line: 0.0, speed: 0.0, stop: 0.0 });
+    w.run(2000);
+    assert!(!w.bus.winch_empty(w.now));
+}
+
+#[test]
+fn a_pack_of_another_bay_is_not_the_one_on_the_line() {
+    // silent before the reel-in, or silent in the reel-in
+    for before in [true, false] {
+        let mut w = flying_with_a_winch();
+        command(&mut w, winch::action::LENGTH, 14.0);
+        w.run(16_000);
+        let other = w.packs.pop().unwrap();
+        w.run(if before { 12_000 } else { 100 });
+        command(&mut w, winch::action::RETRACT, 0.0);
+        w.reel.as_mut().unwrap().stop = -2.0;
+        w.run(12_000);
+        assert!(w.take().contains(&(What::PackGone, 110, 0)));
+        w.packs.push(other);
+        w.run(1900);
+        assert_eq!(w.take(), [(What::PackFound, 110, 1)]);
+        // the winch goes on, and nothing says that the line is empty
+        assert_eq!(w.bus.winch().0.state(), winch::State::In);
+        assert!(!w.bus.winch_empty(w.now));
+        w.run(1500);
+        // the pack of the line
+        dock(&mut w, Pack::new(107, 33), 500);
+        w.run(2000);
+        assert_eq!(w.take(), [(What::PackFound, 107, 2), (What::WinchPack, 107, 0)]);
+        assert!(w.bus.winch_empty(w.now));
+    }
+}
+
+#[test]
+fn the_new_pack_has_the_can_id_of_a_pack_on_board() {
+    let mut w = flying_with_a_winch();
+    command(&mut w, winch::action::LENGTH, 5.0);
+    w.run(8000);
+    command(&mut w, winch::action::RETRACT, 0.0);
+    w.run(4000);
+    w.packs.push(Pack { state: PackState::Check, ..Pack::new(104, 33) });
+    w.run(50);
+    w.packs[2].id = 105;
+    w.run(3000);
+    assert!(w.take().iter().any(|e| e.0 == What::WinchPack));
+    // the pack 104 carries the bus, but it is not the one that came
+    assert!(!w.bus.winch_empty(w.now));
+    w.packs[2].state = PackState::Sharing;
+    w.run(100);
+    assert!(w.bus.winch_empty(w.now));
+}
+
+#[test]
+fn a_free_battery_slot_does_not_make_a_pack_new() {
+    let mut w = flying_with_a_winch();
+    w.limits.slots = 2;
+    dock(&mut w, Pack::new(107, 33), 500);
+    w.run(500);
+    assert_eq!(w.take(), [(What::PackFound, 107, NOTHING)]);
+    w.packs[0].leaving = true;
+    command(&mut w, winch::action::LENGTH, 14.0);
+    w.run(16_000);
+    command(&mut w, winch::action::RETRACT, 0.0);
+    w.run(3000);
+    w.take();
+    // the first pack goes, and the third one gets its slot
+    w.packs.remove(0);
+    w.run(3000);
+    assert_eq!(w.take(), [(What::PackFound, 107, 0), (What::PackGone, 104, 0)]);
+    assert!(!w.bus.winch_empty(w.now));
+    assert_eq!(w.bus.winch().0.state(), winch::State::In);
+}
+
+#[test]
+fn a_pack_can_come_again() {
+    // released in this flight, or taken out by a person before the takeoff
+    for released in [true, false] {
+        let mut w = flying_with_a_winch();
+        if released {
+            assert_eq!(w.bus.release(110, w.now).0, Answer::Started);
+            w.run(1000);
+        } else {
+            w.limits.armed = false;
+        }
+        let mut old = w.packs.pop().unwrap();
+        w.run(12_000);
+        if !released {
+            w.limits.armed = true;
+        }
+        command(&mut w, winch::action::LENGTH, 5.0);
+        w.run(8000);
+        command(&mut w, winch::action::RETRACT, 0.0);
+        w.run(4000);
+        w.take();
+        old.leaving = false;
+        dock(&mut w, old, 500);
+        w.run(2000);
+        assert!(w.take().contains(&(What::WinchPack, 110, 0)));
+        assert!(w.bus.winch_empty(w.now));
+    }
+}
+
 #[test]
 fn random_frames() {
     let mut bus = Bus::default();
@@ -594,7 +1002,7 @@ fn random_frames() {
         r = r.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (r >> 32) as u32
     };
-    let limits = Limits { power: 3000.0, v_bus: 40.0, v_min: 35.0, packs: 2, slots: 200, armed: true, measured: true, winch: WINCH };
+    let limits = Limits { power: 3000.0, v_bus: 40.0, v_min: 35.0, packs: 2, slots: 200, armed: true, ground: true, measured: true, winch: WINCH };
     for n in 0..3_000_000u32 {
         let now = n / 4;
         let id = [random() % 256, 100 + random() % 20][(n % 2) as usize];

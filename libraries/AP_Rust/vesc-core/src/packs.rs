@@ -8,8 +8,11 @@
 //! - A pack that is lost keeps its slot for 10 s, so that a person sees which one
 //!   it was. A new pack takes this slot at once when no other one is free.
 //! - A pack without a slot counts in the sum. It gets the next free slot.
+//!
+//! The list `aboard` has the serial numbers of the packs that are in the
+//! aircraft. A pack that was silent for a long time and comes back is not new.
 
-use crate::age;
+use crate::{age, Lasting};
 use vesc_can::monitor::{Pack, Packs as Table, Share};
 use vesc_can::{cmd, Frame, PackState, PACK_MAX, PEER_AGE_MS};
 
@@ -23,6 +26,14 @@ pub const GONE_MS: u32 = 1000;
 pub const SHOW_LOST_MS: u32 = 10_000;
 /// A shorter fault does not count.
 pub const FAULT_MS: u32 = 1000;
+/// A pack must be hot for this time. A shorter change does not count.
+pub const HOT_MS: u32 = 3000;
+/// A pack must be cool for this time before the next message says that it is hot
+pub const COOL_MS: u32 = 60_000;
+/// A new pack carries the bus for this time before its temperature counts: the values come at 1 Hz
+pub const SETTLE_MS: u32 = 2000;
+/// 0.01 °C. Below it a pack that is not ready has no cell data: the limit of the pack is 40 °C
+const WARM_CC: i16 = 3950;
 /// Voltage, current and charge come at 5 Hz. Older values do not count.
 pub const VALUE_MS: u32 = 1000;
 
@@ -42,6 +53,12 @@ pub struct Known {
     fault: Option<u32>,
     fault_told: bool,
     found_told: bool,
+    /// It was not on board before
+    new: bool,
+    /// Start of its work on the bus. `None`: not yet, or it is checked
+    joined: Option<u32>,
+    checked: bool,
+    hot: Lasting,
     slot: Option<u8>,
 }
 
@@ -58,8 +75,8 @@ impl Known {
 /// News for the operator
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum News {
-    /// A new pack, `None` = no slot is free
-    Found(u8, Option<u8>),
+    /// A pack, `None` = no slot is free. With its serial number when it was not on board before
+    Found(u8, Option<u8>, Option<u32>),
     /// Went off the bus after it said so
     Off(u8),
     /// Not in its dock
@@ -67,6 +84,10 @@ pub enum News {
     /// Off the bus without a word
     Lost(u8),
     Fault(u8),
+    /// It came in the air and is not ready. The value is the one of [`Packs::not_ready`]
+    Warm(u8, u16),
+    /// It is hot, and another one that carries the bus is not. With its warmest cell in 0.1 °C
+    Hot(u8, u16),
 }
 
 /// Sum over the packs that carry the bus
@@ -97,6 +118,28 @@ impl Total {
 pub struct Packs {
     table: Table,
     known: [Option<Known>; PACK_MAX],
+    /// Serial numbers of the packs on board, the newest first
+    aboard: [Option<u32>; PACK_MAX],
+    armed: bool,
+}
+
+/// Warmest cell in 0.01 °C, 0 = not known. The first three sensors are at the cells, the fourth is on the board.
+fn warmest(pack: &Pack) -> i16 {
+    pack.temp_cc.iter().take(usize::from(pack.temps.min(3))).fold(0, |t, v| t.max(*v))
+}
+
+fn tenths(cc: i16) -> u16 {
+    u16::try_from(cc / 10).unwrap_or(0)
+}
+
+/// The warmest cell of a pack that is not ready, 0 = the pack has no cell data
+fn too_warm(pack: &Pack) -> u16 {
+    let t = warmest(pack);
+    if t < WARM_CC {
+        0
+    } else {
+        tenths(t)
+    }
 }
 
 /// Values from a bad frame must not become infinite in a sum.
@@ -125,10 +168,14 @@ impl Packs {
     }
 
     fn on_share(&mut self, id: u8, share: &Share, now: u32) {
-        let Some(k) = self.entry(id, share.serial, now) else { return };
+        let new = self.remember(share);
+        let Some(k) = self.entry(id, share.serial, new, now) else { return };
         (k.id, k.heard) = (id, now);
         if share.carries(now) {
             (k.carried, k.announced, k.lost) = (Some(now), false, false);
+            if !k.checked {
+                k.joined.get_or_insert(now);
+            }
         } else if share.leaving || matches!(share.state, PackState::Leave | PackState::Released) {
             k.announced = true;
         }
@@ -139,8 +186,51 @@ impl Packs {
         }
     }
 
+    /// Puts the pack on the list of the packs on board. True: it was not there. A pack with open latches leaves the aircraft
+    fn remember(&mut self, share: &Share) -> bool {
+        let serial = Some(share.serial);
+        let place = self.aboard.iter().position(|s| *s == serial);
+        if share.state == PackState::Released {
+            if let Some(p) = place.and_then(|n| self.aboard.get_mut(n)) {
+                *p = None;
+            }
+        } else if place.is_none() {
+            // a full list loses the oldest one
+            let end = self.aboard.iter().position(Option::is_none).map_or(PACK_MAX, |n| n.saturating_add(1));
+            if let Some(part) = self.aboard.get_mut(..end) {
+                part.rotate_right(1);
+            }
+            if let Some(first) = self.aboard.first_mut() {
+                *first = serial;
+            }
+        }
+        place.is_none()
+    }
+
+    /// Only for an armed vehicle. On the ground the arming check has the temperature
+    fn watch_heat(&mut self, now: u32, tell: &mut impl FnMut(News)) {
+        let all = self.all_hot(now);
+        for k in self.known.iter_mut().flatten() {
+            if !self.armed {
+                (k.joined, k.checked, k.hot) = (None, true, Lasting::default());
+                continue;
+            }
+            let on_bus = self.table.get(k.id).filter(|p| p.carries(now)).and_then(|p| Some((p, p.share?)));
+            if let (Some((pack, share)), Some(_)) = (on_bus, k.joined.filter(|t| age(now, *t) >= SETTLE_MS)) {
+                (k.joined, k.checked) = (None, true);
+                if k.new && !share.ready {
+                    tell(News::Warm(k.id, too_warm(pack)));
+                }
+            }
+            let hot = on_bus.filter(|(_, s)| s.hot);
+            if k.hot.update(hot.is_some(), if hot.is_some() { HOT_MS } else { COOL_MS }, now) && !all {
+                tell(News::Hot(k.id, hot.map_or(0, |(p, _)| tenths(warmest(p)))));
+            }
+        }
+    }
+
     /// The entry of the pack with this serial number, or a new one
-    fn entry(&mut self, id: u8, serial: u32, now: u32) -> Option<&mut Known> {
+    fn entry(&mut self, id: u8, serial: u32, new: bool, now: u32) -> Option<&mut Known> {
         let known = |k: &Option<Known>| k.is_some_and(|k| k.serial == serial);
         if !self.known.iter().any(known) {
             // the new pack has the CAN ID of one that is not here now
@@ -150,13 +240,22 @@ impl Packs {
             let oldest = |(_, k): &(usize, &Option<Known>)| k.map_or(u32::MAX, |k| age(now, k.heard));
             // from the end, because max_by_key() gives the last one: the first pack gets the first slot
             let (place, _) = self.known.iter().enumerate().rev().max_by_key(oldest)?;
-            *self.known.get_mut(place)? = Some(Known { id, serial, heard: now, ..Known::default() });
+            *self.known.get_mut(place)? = Some(Known { id, serial, heard: now, new, ..Known::default() });
         }
         self.known.iter_mut().find(|k| known(k))?.as_mut()
     }
 
     /// Finds what changed. Call it at about 10 Hz. `slots`: number of slots that the autopilot has.
-    pub fn tick(&mut self, slots: u8, now: u32, mut tell: impl FnMut(News)) {
+    pub fn tick(&mut self, slots: u8, armed: bool, now: u32, mut tell: impl FnMut(News)) {
+        self.watch_heat(now, &mut tell);
+        if armed && !self.armed {
+            // a person took packs out, and one of them can hang on the line later
+            let known = &self.known;
+            for place in &mut self.aboard {
+                *place = place.filter(|serial| known.iter().flatten().any(|k| k.serial == *serial));
+            }
+        }
+        self.armed = armed;
         for place in &mut self.known {
             let Some(k) = place else { continue };
             if let Some(t) = k.carried {
@@ -202,7 +301,7 @@ impl Packs {
         }
         let Some(Some(k)) = self.known.get_mut(n) else { return };
         if slot.is_some() || !k.found_told {
-            tell(News::Found(k.id, slot));
+            tell(News::Found(k.id, slot, (k.new && !k.found_told).then_some(k.serial)));
         }
         (k.slot, k.found_told) = (slot, true);
     }
@@ -214,10 +313,36 @@ impl Packs {
         Some((k, self.table.get(k.id)?))
     }
 
+    /// The pack with this serial number carries the bus
+    #[must_use]
+    pub fn carries(&self, serial: u32, now: u32) -> bool {
+        self.table.iter().any(|p| p.carries(now) && p.share.is_some_and(|s| s.serial == serial))
+    }
+
     /// A pack in its dock that has a fault
     #[must_use]
     pub fn with_fault(&self, now: u32) -> Option<u8> {
         self.known.iter().flatten().find(|k| !k.silent(now) && k.has_fault(now)).map(|k| k.id)
+    }
+
+    /// A pack in its dock that is not ready for a takeoff, and its warmest cell in 0.1 °C. 0: it has no cell data
+    #[must_use]
+    pub fn not_ready(&self, now: u32) -> Option<(u8, u16)> {
+        let warm = |p: &&Pack| p.share.is_some_and(|s| age(now, s.t) < PEER_AGE_MS && !s.ready);
+        self.table.iter().find(warm).map(|p| (p.id, too_warm(p)))
+    }
+
+    /// Heat reduces the power of each pack that carries the bus. False without such a pack
+    #[must_use]
+    pub fn all_hot(&self, now: u32) -> bool {
+        let mut on_bus = self.table.iter().filter(|p| p.carries(now)).peekable();
+        on_bus.peek().is_some() && on_bus.all(|p| p.share.is_some_and(|s| s.hot))
+    }
+
+    /// The warmest cell of the packs that carry the bus, in 0.1 °C. 0 = not known
+    #[must_use]
+    pub fn warmest(&self, now: u32) -> u16 {
+        tenths(self.table.iter().filter(|p| p.carries(now)).fold(0, |t, p| t.max(warmest(p))))
     }
 
     /// Sum over the packs that carry the bus, without the pack `not`

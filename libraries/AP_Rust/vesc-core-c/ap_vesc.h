@@ -81,6 +81,7 @@ typedef struct {
     uint8_t packs;              // packs that must carry the bus before arming
     uint8_t slots;              // battery slots for single packs
     bool armed;
+    bool ground;                // proof that the vehicle stands on the ground. It counts at the time of arming
     bool measured;              // v_bus must have a value before arming
     ap_winch_setup winch;
 } ap_vesc_limits;
@@ -118,6 +119,8 @@ typedef struct {
     bool in_dock;               // it sends frames
     bool lost;                  // it went off the bus without a word
     bool charging;
+    bool ready;                 // the cells have 40 C or less
+    bool hot;                   // heat reduces the continuous power, or the pack has no cell data
     uint8_t cells;
     int8_t temp_max;
     uint32_t serial;            // the low 24 bits
@@ -130,7 +133,7 @@ typedef struct {
     float soc;                  // 0 to 1
     float soh;                  // 0 to 1
     uint16_t cell_mv[24];
-    int16_t temp_cc[8];
+    int16_t temp_cc[8];         // 0.01 C. The first three are at the cells, the fourth is on the board
 } ap_vesc_pack;
 
 // sum over the packs that carry the bus
@@ -164,6 +167,9 @@ enum ap_vesc_what {
     AP_VESC_WINCH_STOPPED,      // the controller or the main loop was silent
     AP_VESC_MOTOR_STOPPED,      // it does not turn as its command says
     AP_VESC_PWM_ONLY,           // all motor controllers are silent, but the bus has power
+    AP_VESC_PACK_WARM,          // it came in the air and is not ready. value is the warmest cell in 0.1 C, 0 = no cell data
+    AP_VESC_PACK_HOT,           // heat reduces its power, but not the one of all packs. value is the warmest cell in 0.1 C
+    AP_VESC_ALL_HOT,            // heat reduces the power of all packs. n is 1 when a pickup is under way, value as above
 };
 
 typedef struct {
@@ -197,6 +203,7 @@ typedef struct {
 // reason for a failsafe
 enum ap_vesc_alarm {
     AP_VESC_NO_ALARM,
+    AP_VESC_ALARM_HOT,          // all packs are hot
     AP_VESC_ALARM_LOW_POWER,
     AP_VESC_ALARM_PACK_LOST,
     AP_VESC_ALARM_PACK_FAULT,
@@ -223,6 +230,7 @@ enum ap_vesc_refusal {
     AP_VESC_REFUSE_WINCH_SILENT, // status 1 or 5 does not come
     AP_VESC_REFUSE_NO_VOLTAGE,  // the packs send no voltage
     AP_VESC_REFUSE_BUS_VOLTAGE, // v_bus is missing or wrong, value in 0.1 V
+    AP_VESC_REFUSE_PACK_WARM,   // id is not ready, value is its warmest cell in 0.1 C, 0 = no cell data
 };
 
 typedef struct {
@@ -244,7 +252,7 @@ typedef struct {
     uint8_t state;
     bool healthy;               // status 1 and 5 come
     bool full;                  // the hook is at the reel
-    bool empty;                 // proof that nothing hangs on the line: its pack is in the bay and carries the bus
+    bool empty;                 // proof that nothing hangs on the line: it was not used, or its pack is in the bay and carries the bus
     float length;               // m of line that are out, without the line that slipped through the clutch
     float target;               // m, end of the movement
     float speed;                // m/s, positive = out

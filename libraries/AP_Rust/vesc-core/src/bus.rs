@@ -4,13 +4,13 @@
 //! [`Bus::next_frame`] what to send. The main loop calls [`Bus::tick`] at 10 Hz
 //! and takes the events and the alarm. The caller has the lock.
 
-use crate::age;
 use crate::faults::Faults;
 use crate::motors::MOTORS;
-use crate::packs::{News, Packs, Total};
+use crate::packs::{News, Packs, Total, COOL_MS, HOT_MS};
 use crate::stop::Stop;
 use crate::supply::{self, Controller, State, Supply};
 use crate::winch::{self, End, Winch};
+use crate::{age, Lasting};
 use vesc_can::monitor::{Release, Releaser};
 use vesc_can::motor::{Motor, Motors};
 use vesc_can::{cmd, Frame};
@@ -19,6 +19,10 @@ use vesc_can::{cmd, Frame};
 pub const MOTOR_SILENT_MS: u32 = 1000;
 /// The packs must be weak for this time. It is longer than a step in the throttle.
 pub const LOW_POWER_MS: u32 = 3000;
+/// The failsafe of hot packs waits for a pickup for this time. 6 minutes of power stay at its start
+pub const PICKUP_MS: u32 = 90_000;
+/// A new pack carries the bus in this time after the winch pulled it in
+pub const JOIN_MS: u32 = 10_000;
 /// The measured voltage of the bus and the voltage of the packs must agree before arming
 pub const VOLTAGE_ERROR: f32 = 0.1;
 
@@ -37,6 +41,8 @@ pub struct Limits {
     /// Battery slots for single packs
     pub slots: u8,
     pub armed: bool,
+    /// Proof that the vehicle stands on the ground. It counts at the time of arming
+    pub ground: bool,
     /// The autopilot must have a value for `v_bus`
     pub measured: bool,
     pub winch: winch::Setup,
@@ -85,6 +91,12 @@ pub enum What {
     MotorStopped = 19,
     /// All motor controllers are silent, but the bus has power: they work with the PWM
     PwmOnly = 20,
+    /// The pack came in the air and is not ready. `value` is its warmest cell in 0.1 °C, 0 = no cell data
+    PackWarm = 21,
+    /// Heat reduces the power of this pack, but not of all. `value` is its warmest cell in 0.1 °C
+    PackHot = 22,
+    /// Heat reduces the power of all packs that carry the bus. `n` is 1 when a pickup is under way, `value` is the warmest cell
+    AllHot = 23,
 }
 
 /// `id` is the CAN ID of the pack or the motor controller
@@ -106,13 +118,15 @@ pub const NOTHING: u8 = 255;
 pub enum Alarm {
     #[default]
     None = 0,
-    LowPower = 1,
-    PackLost = 2,
-    PackFault = 3,
+    /// All packs are hot, the power is good for some minutes
+    Hot = 1,
+    LowPower = 2,
+    PackLost = 3,
+    PackFault = 4,
     /// No pack and maybe no motor controller sends, but the bus has power
-    Silent = 4,
+    Silent = 5,
     /// The bus has no power
-    NoPower = 5,
+    NoPower = 6,
 }
 
 /// Answer to a request for a release
@@ -153,6 +167,8 @@ pub enum Refusal {
     NoVoltage = 8,
     /// The autopilot has no value for the bus, or a wrong one. `value` is in 0.1 V
     BusVoltage = 9,
+    /// The pack `id` is in its dock and not ready. `value` is its warmest cell in 0.1 °C, 0 = no cell data
+    PackWarm = 10,
 }
 
 #[repr(C)]
@@ -192,29 +208,6 @@ struct Watch {
     fault: u8,
 }
 
-/// A state that must last for a time in both directions
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Lasting {
-    since: Option<u32>,
-    on: bool,
-}
-
-impl Lasting {
-    /// True one time, when `now_on` lasted for `limit`.
-    fn update(&mut self, now_on: bool, limit: u32, now: u32) -> bool {
-        if now_on == self.on {
-            self.since = None;
-            return false;
-        }
-        let since = *self.since.get_or_insert(now);
-        if age(now, since) < limit {
-            return false;
-        }
-        (self.on, self.since) = (now_on, None);
-        now_on
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bus {
     ids: [u8; MOTORS],
@@ -231,6 +224,11 @@ pub struct Bus {
     events: Events,
     alarm: Alarm,
     low_power: Lasting,
+    all_hot: Lasting,
+    /// All packs are hot since this time, and the alarm did not come yet
+    hot_waits: Option<u32>,
+    /// Last time when a pickup was under way
+    pickup: Option<u32>,
     supply: Supply,
     stop: Stop,
     stop_told: bool,
@@ -290,18 +288,23 @@ impl Bus {
     /// Finds what changed. Call it at about 10 Hz.
     pub fn tick(&mut self, limits: &Limits, now: u32) {
         let (events, mut alarm) = (&mut self.events, Alarm::None);
-        self.packs.tick(limits.slots, now, |news| {
-            let (what, id, n) = match news {
-                News::Found(id, slot) => (What::PackFound, id, slot.unwrap_or(NOTHING)),
-                News::Off(id) => (What::PackOff, id, 0),
-                News::Gone(id) => (What::PackGone, id, 0),
-                News::Lost(id) => (What::PackLost, id, 0),
-                News::Fault(id) => (What::PackFault, id, 0),
+        self.packs.tick(limits.slots, limits.armed, now, |news| {
+            let (what, id, n, value) = match news {
+                News::Found(id, slot, new) => {
+                    // a pack of another bay that comes back is not the one on the line
+                    if let Some(serial) = new {
+                        self.winch.on_pack(id, serial, now);
+                    }
+                    (What::PackFound, id, slot.unwrap_or(NOTHING), 0)
+                }
+                News::Off(id) => (What::PackOff, id, 0, 0),
+                News::Gone(id) => (What::PackGone, id, 0, 0),
+                News::Lost(id) => (What::PackLost, id, 0, 0),
+                News::Fault(id) => (What::PackFault, id, 0, 0),
+                News::Warm(id, value) => (What::PackWarm, id, 0, value),
+                News::Hot(id, value) => (What::PackHot, id, 0, value),
             };
-            if what == What::PackFound {
-                self.winch.on_pack(id, now);
-            }
-            events.push(Event { what, id, n, value: 0 });
+            events.push(Event { what, id, n, value });
             alarm = alarm.max(match what {
                 What::PackLost => Alarm::PackLost,
                 What::PackFault => Alarm::PackFault,
@@ -356,9 +359,13 @@ impl Bus {
 
     fn watch_winch(&mut self, limits: &Limits, now: u32) {
         let setup = &limits.winch;
-        if core::mem::replace(&mut self.armed, limits.armed) && !limits.armed {
-            // the current that holds the line makes the motor hot
-            self.winch.command(winch::action::RELAXED, 0.0, 0.0, true);
+        if core::mem::replace(&mut self.armed, limits.armed) != limits.armed {
+            if limits.armed {
+                self.winch.on_arm(limits.ground);
+            } else {
+                // the current that holds the line makes the motor hot
+                self.winch.command(winch::action::RELAXED, 0.0, 0.0, true);
+            }
         }
         let (what, id) = match self.winch.tick(setup, self.status.get(setup.id), now) {
             None => return,
@@ -376,7 +383,8 @@ impl Bus {
         let total = self.packs.total(now);
         self.has_packs |= total.sharing > 0;
         if !limits.armed {
-            (self.low_power, self.pwm_only) = (Lasting::default(), Lasting::default());
+            (self.low_power, self.pwm_only, self.all_hot) = (Lasting::default(), Lasting::default(), Lasting::default());
+            (self.hot_waits, self.pickup) = (None, None);
             self.supply.reset();
             self.stop.reset();
             return Alarm::None;
@@ -388,7 +396,31 @@ impl Bus {
             self.events.push(Event { what: What::LowPower, value: whole(power.unwrap_or(0.0)), ..Event::default() });
             alarm = Alarm::LowPower;
         }
-        alarm.max(self.watch_supply(limits, &total, now))
+        alarm.max(self.watch_heat(now)).max(self.watch_supply(limits, &total, now))
+    }
+
+    /// Heat reduces the power of all packs. The failsafe waits for a pickup that is under way,
+    /// because the new pack is the help. It does not come when the new pack is cool.
+    fn watch_heat(&mut self, now: u32) -> Alarm {
+        if self.winch.picks_up() {
+            self.pickup = Some(now);
+        }
+        self.pickup = self.pickup.filter(|t| age(now, *t) < JOIN_MS);
+        let hot = self.packs.all_hot(now);
+        if self.all_hot.update(hot, if hot { HOT_MS } else { COOL_MS }, now) {
+            self.events.push(Event { what: What::AllHot, n: self.pickup.is_some().into(), value: self.packs.warmest(now), ..Event::default() });
+            self.hot_waits = Some(now);
+        }
+        if !self.all_hot.on {
+            self.hot_waits = None;
+        }
+        match self.hot_waits {
+            Some(since) if hot && (self.pickup.is_none() || age(now, since) >= PICKUP_MS) => {
+                self.hot_waits = None;
+                Alarm::Hot
+            }
+            _ => Alarm::None,
+        }
     }
 
     fn watch_supply(&mut self, limits: &Limits, total: &Total, now: u32) -> Alarm {
@@ -461,12 +493,13 @@ impl Bus {
         (&self.winch, self.status.get(self.winch.id()))
     }
 
-    /// Proof that nothing hangs on the line of the winch: the line came in with a pack, no
-    /// line went out since then, and this pack carries the bus, so the hooks of its bay hold it.
+    /// Proof that nothing hangs on the line of the winch. The line was not used, see
+    /// [`Winch::unused`]. Or it came in with a pack, no line went out since then, and this
+    /// pack carries the bus, so the hooks of its bay hold it.
     /// The length of the line is no proof, see [`crate::winch`].
     #[must_use]
     pub fn winch_empty(&self, now: u32) -> bool {
-        self.winch.docked().and_then(|id| self.packs.table().get(id)).is_some_and(|p| p.carries(now))
+        self.winch.unused() || self.winch.docked().is_some_and(|serial| self.packs.carries(serial, now))
     }
 
     /// See [`Winch::command`]
@@ -526,6 +559,9 @@ impl Bus {
         }
         if let Some(id) = self.packs.with_fault(now) {
             return Check { refusal: Refusal::PackFault, id, ..Check::default() };
+        }
+        if let Some((id, value)) = self.packs.not_ready(now) {
+            return Check { refusal: Refusal::PackWarm, id, value, ..Check::default() };
         }
         let total = self.packs.total(now);
         if total.sharing < limits.packs {

@@ -26,6 +26,29 @@ pub mod winch;
 /// other, so a time stamp can be this much in the future.
 const FUTURE_MS: u32 = 1000;
 
+/// A state that must last for a time in both directions
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Lasting {
+    since: Option<u32>,
+    on: bool,
+}
+
+impl Lasting {
+    /// True one time, when `now_on` lasted for `limit`.
+    fn update(&mut self, now_on: bool, limit: u32, now: u32) -> bool {
+        if now_on == self.on {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        if age(now, since) < limit {
+            return false;
+        }
+        (self.on, self.since) = (now_on, None);
+        now_on
+    }
+}
+
 /// Age of a time stamp. A time stamp from the near future has age 0.
 #[must_use]
 pub const fn age(now: u32, then: u32) -> u32 {

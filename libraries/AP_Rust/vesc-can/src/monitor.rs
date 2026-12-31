@@ -18,10 +18,16 @@ pub struct Share {
     pub state: PackState,
     /// The pack told the others that it goes off the bus
     pub leaving: bool,
+    /// Cells at 40 °C or less: ready for a take-off or a pickup. A warmer pack still works.
+    pub ready: bool,
+    /// Heat reduces the continuous power of the pack, or the pack has no cell data: go home
+    pub hot: bool,
 }
 
-/// This bit in the state byte says that the pack goes off the bus
+/// Bits in the state byte: the pack goes off the bus, the cells are too warm for a take-off, heat reduces the continuous power
 pub(crate) const LEAVING_BIT: u8 = 0x80;
+pub(crate) const WARM_BIT: u8 = 0x40;
+pub(crate) const HOT_BIT: u8 = 0x20;
 
 impl Share {
     #[must_use]
@@ -31,7 +37,16 @@ impl Share {
         }
         let mut r = f.reader();
         let (i, m, serial, s) = (r.i16()?, r.u16()?, r.u24()?, r.u8()?);
-        Some(Self { t: now, i_bus: f32::from(i) * 0.01, i_max: f32::from(m) * 0.01, serial, state: PackState::from_byte(s), leaving: s & LEAVING_BIT != 0 })
+        Some(Self {
+            t: now,
+            i_bus: f32::from(i) * 0.01,
+            i_max: f32::from(m) * 0.01,
+            serial,
+            state: PackState::from_byte(s),
+            leaving: s & LEAVING_BIT != 0,
+            ready: s & WARM_BIT == 0,
+            hot: s & HOT_BIT != 0,
+        })
     }
 
     /// The pack carries the bus and stays on it
