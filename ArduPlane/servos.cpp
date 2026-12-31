@@ -81,6 +81,10 @@ bool Plane::suppress_throttle(void)
 {
 #if AP_VESCCAN_ENABLED
     if (power_loss.motors_locked) {
+        if (is_flying()) {
+            // each change of the mode sets this, and TECS does not run with it. It has to hold the airspeed
+            throttle_suppressed = false;
+        }
         return true;
     }
 #endif
