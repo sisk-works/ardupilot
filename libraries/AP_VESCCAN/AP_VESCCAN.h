@@ -148,7 +148,7 @@ public:
     // MAV_CMD_DO_WINCH, from a ground station or a mission. length in m and
     // rate in m/s are positive for more line
     bool winch_command(float action, float length, float rate);
-    // the winch lets a line that is out go. False when no line is out
+    // the winch lets the line go. False when there is no winch, or when there is proof that nothing hangs on the line
     bool release_line();
     void send_winch_status(const class GCS_MAVLINK &link) const;
 

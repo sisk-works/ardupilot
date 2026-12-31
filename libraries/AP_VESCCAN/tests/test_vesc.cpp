@@ -330,6 +330,8 @@ TEST(VESC, winch_moves_only_with_a_command)
     EXPECT_FLOAT_EQ(w.v_in, 56);
     EXPECT_EQ(w.state, AP_WINCH_OFF);
     EXPECT_TRUE(w.healthy);
+    // a length of zero is no proof
+    EXPECT_FALSE(w.empty);
     // the question for the fault code, and nothing for the winch
     ASSERT_TRUE(ap_vesc_next_frame(&v, 1010, &f));
     EXPECT_EQ(f.eid, 0x80AU);

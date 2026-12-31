@@ -719,12 +719,12 @@ void AP_VESCCAN::move_clutch() const
 
 bool AP_VESCCAN::release_line()
 {
-    ap_winch w;
-    if (!winch(w)) {
+    if (_winch_id == 0) {
         return false;
     }
-    // a pack in its bay has its line on the reel. A silent winch does not know its length
-    if (w.healthy && w.length <= 0.5f) {
+    // the length is no proof: line that slips through the clutch is not in it. A silent winch proves nothing
+    ap_winch w;
+    if (winch(w) && w.healthy && w.empty) {
         return false;
     }
     return winch_command(WINCH_ABANDON_LINE, 0, 0) || SRV_Channels::function_assigned(SRV_Channel::k_winch_clutch);
