@@ -17646,9 +17646,9 @@ return update, 200
         for id in 100, 107:
             bus.command("remove", id)
         self.delay_sim_time(2, "the old packs to go")
-        for id in 101, 102:
-            bus.command("pack", id, 1000 + id, 1.0)
+        bus.command("pack", 101, 1101, 1.0)
         text("Pack 101: is battery 3")    # it was free
+        bus.command("pack", 102, 1102, 1.0)
         text("Pack 102: is battery 2")    # the pack that was lost first
         self.delay_sim_time(3, "the new packs to carry the bus")
         self.assert_battery(1, battery_remaining=100, charge_state=OK)
