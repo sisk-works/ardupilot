@@ -160,6 +160,19 @@ impl Motors {
         }
     }
 
+    /// The main loop gives commands to an armed vehicle
+    fn live(&self, now: u32) -> bool {
+        self.armed.load(Relaxed) && age(now, self.set_ms.load(Relaxed)) < COMMAND_LIMIT_MS
+    }
+
+    /// Throttle of the two motors of a vehicle that has two, 0 when they must not turn
+    #[must_use]
+    pub fn pair(&self, now: u32) -> Option<[f32; 2]> {
+        let [a, b, ..] = &self.value;
+        let read = |v: &AtomicU32| Some(f32::from_bits(v.load(Relaxed))).filter(|v| v.is_finite() && self.live(now)).unwrap_or(0.0);
+        (self.count.load(Relaxed) == 2).then(|| [read(a), read(b)])
+    }
+
     /// The frame for motor `n`, from 0. `None` when there is no such motor.
     #[must_use]
     pub fn frame(&self, n: u8, now: u32) -> Option<Frame> {
@@ -168,9 +181,8 @@ impl Motors {
         }
         let id = self.id.get(usize::from(n))?.load(Relaxed);
         let value = f32::from_bits(self.value.get(usize::from(n))?.load(Relaxed));
-        let live = self.armed.load(Relaxed) && age(now, self.set_ms.load(Relaxed)) < COMMAND_LIMIT_MS;
         // Zero throttle is zero current: the motor is free and does not brake.
-        if !live || !value.is_finite() || value == 0.0 {
+        if !self.live(now) || !value.is_finite() || value == 0.0 {
             return Some(Command::Current(0.0).frame(id));
         }
         let value = value.clamp(-1.0, 1.0);

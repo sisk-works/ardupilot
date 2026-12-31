@@ -12,7 +12,7 @@ use object::{init, put, shared, slice, unique};
 use vesc_can::monitor::{CELL_MAX, TEMP_MAX};
 use vesc_can::{Frame, PEER_AGE_MS};
 use vesc_core::age;
-use vesc_core::bus::{Bus, Check, Event, Limits, Refusal};
+use vesc_core::bus::{Bus, Check, Event, Limits, Refusal, NOTHING};
 use vesc_core::motors::{Link, Mode, Motors};
 
 memory!(ApVesc, 768, Bus, 0x5645_5301);
@@ -103,6 +103,15 @@ pub struct ApWinch {
     pub temp_motor: f32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ApVescSupply {
+    pub state: u8,
+    pub dead: bool,
+    pub dead_now: bool,
+    pub stopped: u8,
+}
+
 /// Compares the struct sizes of the C header with these here. The header calls it with its own sizes.
 #[no_mangle]
 pub extern "C" fn ap_vesc_abi_check(
@@ -116,6 +125,7 @@ pub extern "C" fn ap_vesc_abi_check(
     event: u32,
     check: u32,
     winch: u32,
+    supply: u32,
 ) -> bool {
     let same = |c: u32, r: usize| usize::try_from(c).is_ok_and(|c| c == r);
     same(vesc, size_of::<ApVesc>())
@@ -128,6 +138,7 @@ pub extern "C" fn ap_vesc_abi_check(
         && same(event, size_of::<Event>())
         && same(check, size_of::<Check>())
         && same(winch, size_of::<ApWinch>())
+        && same(supply, size_of::<ApVescSupply>())
 }
 
 // The bus
@@ -160,6 +171,18 @@ pub unsafe extern "C" fn ap_vesc_receive(p: *mut ApVesc, eid: u32, data: *const 
     match unsafe { (bus(p), Frame::received(eid, slice(data, len))) } {
         (Some(bus), Some(frame)) => bus.receive(&frame, now_ms),
         _ => false,
+    }
+}
+
+/// Call it after [`ap_vesc_receive`] with a status 1 of a motor. It finds the stop of one of two motors.
+///
+/// # Safety
+/// See [`bus`] and [`motors`].
+#[no_mangle]
+pub unsafe extern "C" fn ap_vesc_watch_stop(p: *mut ApVesc, m: *const ApMotors, id: u8, now_ms: u32) {
+    // SAFETY: condition of this function.
+    if let (Some(bus), Some(motors)) = unsafe { (bus(p), motors(m)) } {
+        bus.watch_stop(id, motors.pair(now_ms), now_ms);
     }
 }
 
@@ -199,6 +222,21 @@ pub unsafe extern "C" fn ap_vesc_next_event(p: *mut ApVesc, out: *mut Event) -> 
 pub unsafe extern "C" fn ap_vesc_take_alarm(p: *mut ApVesc) -> u8 {
     // SAFETY: condition of this function.
     unsafe { bus(p) }.map_or(0, |bus| bus.take_alarm() as u8)
+}
+
+/// # Safety
+/// See [`bus`]. `out` is null or points to an `ApVescSupply`.
+#[no_mangle]
+pub unsafe extern "C" fn ap_vesc_get_supply(p: *mut ApVesc, out: *mut ApVescSupply) -> bool {
+    // SAFETY: condition of this function.
+    let supply = unsafe { bus(p) }.map(|bus| ApVescSupply {
+        state: bus.supply().state() as u8,
+        dead: bus.supply().state().is_dead(),
+        dead_now: bus.supply().dead_now(),
+        stopped: bus.stopped().unwrap_or(NOTHING),
+    });
+    // SAFETY: condition of this function.
+    unsafe { put(out, supply) }
 }
 
 /// # Safety
@@ -263,7 +301,7 @@ pub unsafe extern "C" fn ap_vesc_get_total(p: *mut ApVesc, now_ms: u32, out: *mu
     // SAFETY: condition of this function.
     let total = unsafe { bus(p) }.map(|bus| bus.packs().total(now_ms)).map(|t| ApVescTotal {
         sharing: t.sharing,
-        v_bus: t.v_bus,
+        v_bus: t.v_bus.unwrap_or(0.0),
         i_bus: t.i_bus,
         i_max: t.i_max,
         soc: t.soc.unwrap_or(-1.0),

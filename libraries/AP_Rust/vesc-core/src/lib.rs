@@ -2,6 +2,8 @@
 //!
 //! - [`motors`]: timing of motor commands, and who may send them
 //! - [`faults`]: asks the motor controllers for their fault code
+//! - [`stop`]: finds the stop of one of two motors
+//! - [`supply`]: a bus without a pack: is it dead, or is the CAN cable cut?
 //! - [`packs`]: which pack is in which battery slot, lost packs, the sum of the packs
 //! - [`winch`]: a winch with a motor controller of its own
 //! - [`bus`]: all of it for one bus: events, alarms, arming checks, release of a pack
@@ -16,6 +18,8 @@ pub mod bus;
 pub mod faults;
 pub mod motors;
 pub mod packs;
+pub mod stop;
+pub mod supply;
 pub mod winch;
 
 /// Two threads can read the clock in one order and use the result in the

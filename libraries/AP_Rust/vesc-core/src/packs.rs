@@ -73,8 +73,8 @@ pub enum News {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Total {
     pub sharing: u8,
-    /// V, mean of the packs. 0 without a value
-    pub v_bus: f32,
+    /// V, mean of the packs. `None` without a value
+    pub v_bus: Option<f32>,
     /// A
     pub i_bus: f32,
     /// A, the most that they can give now
@@ -84,10 +84,12 @@ pub struct Total {
 }
 
 impl Total {
-    /// W, the most that the packs can give now
+    /// W, the most that the packs can give now. `measured` is the voltage of the
+    /// bus from another source, for packs that send none. `None`: no voltage, so
+    /// the power is not known. This is not the same as no power.
     #[must_use]
-    pub fn power(&self) -> f32 {
-        self.v_bus * self.i_max
+    pub fn power(&self, measured: Option<f32>) -> Option<f32> {
+        Some(self.v_bus.or(measured)? * self.i_max)
     }
 }
 
@@ -222,14 +224,14 @@ impl Packs {
     #[must_use]
     pub fn total_without(&self, not: Option<u8>, now: u32) -> Total {
         let mut t = Total::default();
-        let (mut volts, mut charges, mut charge) = (0.0f32, 0.0f32, 0.0);
+        let (mut volts, mut volt, mut charges, mut charge) = (0.0f32, 0.0, 0.0f32, 0.0);
         for p in self.table.iter().filter(|p| p.carries(now) && Some(p.id) != not) {
             let Some(share) = p.share else { continue };
             t.sharing = t.sharing.saturating_add(1);
             t.i_bus += share.i_bus;
             t.i_max += share.i_max;
             if p.t_voltage.is_some_and(|t| age(now, t) < VALUE_MS) {
-                t.v_bus += sane(p.v_bus);
+                volt += sane(p.v_bus);
                 volts += 1.0;
             }
             if p.t_soc.is_some_and(|t| age(now, t) < VALUE_MS) {
@@ -238,7 +240,7 @@ impl Packs {
             }
         }
         // The limit is for the compiler: it may divide before it checks the number.
-        t.v_bus /= volts.max(1.0);
+        t.v_bus = (volts > 0.0).then_some(volt / volts.max(1.0));
         t.soc = (charges > 0.0).then_some(charge / charges.max(1.0));
         t
     }

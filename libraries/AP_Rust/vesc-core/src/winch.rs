@@ -3,6 +3,7 @@
 //! - Nothing moves after a start before a command comes.
 //! - A movement ends at its length, when the motor does not turn, and when the
 //!   controller or the main loop is silent. Then the winch holds.
+//! - A free line has a motor without current: a load pulls it out.
 //! - The controller has the current limit, and it stops when no commands come
 //!   (its "timeout" setting).
 //!
@@ -71,7 +72,7 @@ impl Setup {
 
 /// `WINCH_ACTIONS` of MAVLink
 pub mod action {
-    /// No commands go out. The controller does what its timeout setting says
+    /// No commands go out. The controller does what its timeout setting says: it holds the line
     pub const RELAXED: u8 = 0;
     /// `length` more line, negative: line in
     pub const LENGTH: u8 = 1;
@@ -80,6 +81,8 @@ pub mod action {
     pub const HOLD: u8 = 5;
     /// In to the end
     pub const RETRACT: u8 = 6;
+    /// The motor is free: a load pulls the line out
+    pub const ABANDON_LINE: u8 = 8;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,6 +94,8 @@ pub enum State {
     Hold = 1,
     Out = 2,
     In = 3,
+    /// Commands with zero current go out
+    Free = 4,
 }
 
 /// Answer to a command
@@ -239,12 +244,14 @@ impl Winch {
         }
         let here = self.length();
         let (state, target) = match action {
-            action::RELAXED | action::HOLD => {
+            action::RELAXED | action::HOLD | action::ABANDON_LINE => {
                 self.stop(None);
                 self.waits = None;
-                if action == action::RELAXED {
-                    self.state = State::Off;
-                }
+                self.state = match action {
+                    action::RELAXED => State::Off,
+                    action::ABANDON_LINE => State::Free,
+                    _ => State::Hold,
+                };
                 return Answer::Started;
             }
             action::LENGTH if length > 0.0 => (State::Out, here + length),
@@ -288,6 +295,10 @@ impl Winch {
         }
         if self.moves() && age(now, self.ticked) >= SILENT_MS {
             self.stop(Some(End::Silent));
+        }
+        if self.state == State::Free {
+            self.sent = now;
+            return Some(Command::Current(0.0).frame(setup.id));
         }
         let speed = self.wanted();
         let amps = if speed == 0.0 { setup.hold } else { setup.amps };
@@ -416,7 +427,7 @@ mod tests {
                         match f.cmd().unwrap() {
                             cmd::SET_RPM => self.speed = value / self.setup.steps / 10.0,
                             HANDBRAKE => self.speed = 0.0,
-                            CURRENT_LIMITS => {}
+                            CURRENT_LIMITS | cmd::SET_CURRENT => {}
                             other => panic!("command {other}"),
                         }
                         self.frames.push(f);
@@ -467,6 +478,20 @@ mod tests {
         assert_eq!(w.command(action::RELAXED, 0.0, 0.0), Answer::Started);
         w.run(1000);
         assert_eq!((w.frames.len(), w.w.state()), (count, State::Off));
+    }
+
+    #[test]
+    fn a_free_line_has_no_current() {
+        let mut w = World::with_line(SETUP, 9.0);
+        assert_eq!(w.command(action::RETRACT, 0.0, 0.0), Answer::Started);
+        w.run(1000);
+        assert_eq!(w.command(action::ABANDON_LINE, 0.0, 0.0), Answer::Started);
+        let (count, line) = (w.frames.len(), w.line);
+        w.speed = 2.0;
+        w.run(1000);
+        assert!((w.line - line - 2.0).abs() < 0.01);
+        assert_eq!((w.w.state(), w.ends(), w.frames.len()), (State::Free, vec![], count + 20));
+        assert!(w.frames[count..].iter().all(|f| f.cmd() == Some(cmd::SET_CURRENT) && f.payload() == [0; 4]));
     }
 
     #[test]

@@ -76,9 +76,12 @@ typedef struct {
 // values from parameters, and the state of the vehicle
 typedef struct {
     float power;                // W, the packs must be able to give this. 0 = no limit
+    float v_bus;                // V, the bus from a sensor of the autopilot. Negative = no value
+    float v_min;                // V, a lower bus is dead. 0 = voltages do not count
     uint8_t packs;              // packs that must carry the bus before arming
     uint8_t slots;              // battery slots for single packs
     bool armed;
+    bool measured;              // v_bus must have a value before arming
     ap_winch_setup winch;
 } ap_vesc_limits;
 
@@ -133,7 +136,7 @@ typedef struct {
 // sum over the packs that carry the bus
 typedef struct {
     uint8_t sharing;            // number of these packs
-    float v_bus;
+    float v_bus;                // 0 = the packs send no voltage
     float i_bus;
     float i_max;
     float soc;                  // mean, -1 = not known
@@ -149,7 +152,7 @@ enum ap_vesc_what {
     AP_VESC_RELEASED,
     AP_VESC_RELEASE_FAILED,
     AP_VESC_LOW_POWER,          // value is the power in W
-    AP_VESC_NO_PACK,
+    AP_VESC_SUPPLY,             // n is the ap_vesc_supply_state, value the voltage in 0.1 V, 0 = not known
     AP_VESC_MOTOR_FOUND,        // n is the motor, from 0. The winch comes after the last motor
     AP_VESC_MOTOR_SILENT,
     AP_VESC_MOTOR_FAULT,        // value is the fault code
@@ -159,6 +162,8 @@ enum ap_vesc_what {
     AP_VESC_WINCH_FULL,         // the hook is at the reel
     AP_VESC_WINCH_PACK,         // id is the pack that came into the bay
     AP_VESC_WINCH_STOPPED,      // the controller or the main loop was silent
+    AP_VESC_MOTOR_STOPPED,      // it does not turn as its command says
+    AP_VESC_PWM_ONLY,           // all motor controllers are silent, but the bus has power
 };
 
 typedef struct {
@@ -168,13 +173,35 @@ typedef struct {
     uint16_t value;
 } ap_vesc_event;
 
+/*
+  state of the bus of an armed vehicle. When no pack sends, the voltage of the
+  motor controllers or of the autopilot decides. A cut CAN cable is not a dead
+  bus: the motors take the throttle from the PWM
+ */
+enum ap_vesc_supply_state {
+    AP_VESC_SUPPLY_NONE,        // not armed, or never a pack
+    AP_VESC_SUPPLY_GOOD,
+    AP_VESC_SUPPLY_PACKS_SILENT, // the motor controllers have power
+    AP_VESC_SUPPLY_CUT,         // nobody sends, but the bus has a voltage
+    AP_VESC_SUPPLY_DEAD,
+    AP_VESC_SUPPLY_BLIND,       // nobody sends and the voltage is not known. It counts as dead
+};
+
+typedef struct {
+    uint8_t state;
+    bool dead;                  // no thrust. For failsafes, late
+    bool dead_now;              // no thrust. At once
+    uint8_t stopped;            // the motor that stopped, from 0. 255 = none. Until the vehicle is disarmed
+} ap_vesc_supply;
+
 // reason for a failsafe
 enum ap_vesc_alarm {
     AP_VESC_NO_ALARM,
     AP_VESC_ALARM_LOW_POWER,
     AP_VESC_ALARM_PACK_LOST,
     AP_VESC_ALARM_PACK_FAULT,
-    AP_VESC_ALARM_NO_PACK,
+    AP_VESC_ALARM_SILENT,       // no pack sends, but the bus has power
+    AP_VESC_ALARM_NO_POWER,
 };
 
 enum ap_vesc_answer {
@@ -194,6 +221,8 @@ enum ap_vesc_refusal {
     AP_VESC_REFUSE_FEW_PACKS,   // n packs carry the bus, value are necessary
     AP_VESC_REFUSE_LOW_POWER,   // value is the power in W
     AP_VESC_REFUSE_WINCH_SILENT, // status 1 or 5 does not come
+    AP_VESC_REFUSE_NO_VOLTAGE,  // the packs send no voltage
+    AP_VESC_REFUSE_BUS_VOLTAGE, // v_bus is missing or wrong, value in 0.1 V
 };
 
 typedef struct {
@@ -208,6 +237,7 @@ enum ap_winch_state {
     AP_WINCH_HOLD,
     AP_WINCH_OUT,
     AP_WINCH_IN,
+    AP_WINCH_FREE,              // the motor has no current
 };
 
 typedef struct {
@@ -236,12 +266,15 @@ enum ap_winch_answer {
 bool ap_vesc_init(ap_vesc *v, const uint8_t *ids, uint8_t count);
 // true when the frame gave new values
 bool ap_vesc_receive(ap_vesc *v, uint32_t eid, const uint8_t *data, uint8_t len, uint32_t now_ms);
+// after ap_vesc_receive() took a status 1 (command 9): finds the stop of one of two motors
+void ap_vesc_watch_stop(ap_vesc *v, const ap_motors *m, uint8_t id, uint32_t now_ms);
 // questions and release frames, for the thread that sends. False: nothing to send
 bool ap_vesc_next_frame(ap_vesc *v, uint32_t now_ms, ap_vesc_frame *out);
 // at about 10Hz. Then take all events and the alarm
 void ap_vesc_tick(ap_vesc *v, const ap_vesc_limits *limits, uint32_t now_ms);
 bool ap_vesc_next_event(ap_vesc *v, ap_vesc_event *out);
 uint8_t ap_vesc_take_alarm(ap_vesc *v);
+bool ap_vesc_get_supply(ap_vesc *v, ap_vesc_supply *out);
 // n is from 0. False when the motor never sent anything
 bool ap_vesc_get_motor(ap_vesc *v, uint8_t n, uint32_t now_ms, ap_vesc_motor *out);
 // false when no pack is in the slot
@@ -257,12 +290,14 @@ bool ap_winch_get(ap_vesc *v, uint32_t now_ms, ap_winch *out);
 
 // check it one time at the start. false: this header and the library are from different versions
 bool ap_vesc_abi_check(uint32_t vesc, uint32_t motors, uint32_t frame, uint32_t motor, uint32_t pack,
-                       uint32_t total, uint32_t limits, uint32_t event, uint32_t check, uint32_t winch);
+                       uint32_t total, uint32_t limits, uint32_t event, uint32_t check, uint32_t winch,
+                       uint32_t supply);
 static inline bool ap_vesc_abi_ok(void)
 {
     return ap_vesc_abi_check(sizeof(ap_vesc), sizeof(ap_motors), sizeof(ap_vesc_frame), sizeof(ap_vesc_motor),
                              sizeof(ap_vesc_pack), sizeof(ap_vesc_total), sizeof(ap_vesc_limits),
-                             sizeof(ap_vesc_event), sizeof(ap_vesc_check), sizeof(ap_winch));
+                             sizeof(ap_vesc_event), sizeof(ap_vesc_check), sizeof(ap_winch),
+                             sizeof(ap_vesc_supply));
 }
 
 #ifdef __cplusplus

@@ -4,6 +4,7 @@
 use vesc_can::{cmd, Frame, PackState};
 use vesc_core::bus::{Alarm, Answer, Bus, Event, Limits, Refusal, What, NOTHING};
 use vesc_core::faults::{OWN_ID, SHORT_BUFFER};
+use vesc_core::supply::State;
 use vesc_core::winch;
 
 #[derive(Clone, Copy)]
@@ -36,6 +37,13 @@ struct World {
     limits: Limits,
     packs: Vec<Pack>,
     motors: Vec<u8>,
+    /// V in status 5 of the motor controllers, 0 = they do not send it
+    v_in: f32,
+    /// Command of both motors, and motors that do not turn
+    throttle: f32,
+    stopped: Vec<u8>,
+    /// The packs send no voltage
+    no_volts: bool,
     fault: u8,
     events: Vec<(What, u8, u8)>,
     alarms: Vec<Alarm>,
@@ -45,8 +53,21 @@ impl World {
     fn new(now: u32, packs: &[Pack]) -> Self {
         let mut bus = Bus::default();
         bus.configure(&[1, 2]);
-        let limits = Limits { power: 3000.0, packs: 2, slots: 3, armed: false, winch: winch::Setup::default() };
-        Self { now, bus, limits, packs: packs.to_vec(), motors: vec![1, 2], fault: 0, events: vec![], alarms: vec![] }
+        let limits = Limits { power: 3000.0, v_bus: -1.0, v_min: 35.0, packs: 2, slots: 3, ..Limits::default() };
+        Self {
+            now,
+            bus,
+            limits,
+            packs: packs.to_vec(),
+            motors: vec![1, 2],
+            v_in: 0.0,
+            throttle: 0.0,
+            stopped: vec![],
+            no_volts: false,
+            fault: 0,
+            events: vec![],
+            alarms: vec![],
+        }
     }
 
     fn run(&mut self, ms: u32) {
@@ -60,7 +81,9 @@ impl World {
             }
             if now % 200 == 0 {
                 for p in &self.packs {
-                    self.bus.receive(&Frame::new(cmd::BMS_V_TOT, p.id).f32_auto(38.0).f32_auto(56.0), now);
+                    if !self.no_volts {
+                        self.bus.receive(&Frame::new(cmd::BMS_V_TOT, p.id).f32_auto(38.0).f32_auto(56.0), now);
+                    }
                     self.bus.receive(&Frame::new(cmd::BMS_I, p.id).f32_auto(p.amps * 1.5).f32_auto(p.amps * 1.5), now);
                     let soc = (p.soc * 255.0) as u8;
                     self.bus.receive(&Frame::new(cmd::BMS_SOC_SOH_TEMP_STAT, p.id).bytes(&[15, 0, 15, 0, soc, 255, 30, 0]), now);
@@ -68,7 +91,13 @@ impl World {
             }
             if now % 20 == 0 {
                 for id in &self.motors {
-                    self.bus.receive(&Frame::new(cmd::STATUS, *id).bytes(&[0, 0, 0x10, 0, 0, 10, 0, 100]), now);
+                    let duty = if self.stopped.contains(id) { 0.0 } else { self.throttle };
+                    let rpm = (10_000.0 + duty * 60_000.0) as i32;
+                    self.bus.receive(&Frame::new(cmd::STATUS, *id).bytes(&rpm.to_be_bytes()).i16(duty * 60.0, 10.0).i16(duty, 1000.0), now);
+                    self.bus.watch_stop(*id, Some([self.throttle; 2]), now);
+                    if self.v_in > 0.0 {
+                        self.bus.receive(&Frame::new(cmd::STATUS_5, *id).bytes(&[0; 4]).i16(self.v_in, 10.0).bytes(&[0; 2]), now);
+                    }
                 }
             }
             if let Some(f) = self.bus.next_frame(now) {
@@ -130,7 +159,7 @@ fn a_swap_is_not_an_alarm() {
     w.packs[0].soc = 0.2;
     w.run(500);
     let t = w.bus.packs().total(w.now);
-    assert_eq!((t.sharing, t.i_bus.round() as i32, t.v_bus.round() as i32), (3, 60, 56));
+    assert_eq!((t.sharing, t.i_bus.round() as i32, t.v_bus.unwrap().round() as i32), (3, 60, 56));
     assert!((t.soc.unwrap() - 0.6).abs() < 0.01);
     // the pack with the lowest charge goes
     assert_eq!(w.bus.release(0, w.now), (Answer::Started, 104));
@@ -209,19 +238,144 @@ fn a_short_silence_changes_nothing() {
     assert_eq!((w.take(), w.alarms.len()), (vec![], 0));
 }
 
+/// State of the bus in the event
+fn supply(s: State) -> (What, u8, u8) {
+    (What::Supply, 0, s as u8)
+}
+
+const LOST: [(What, u8, u8); 2] = [(What::PackLost, 104, 0), (What::PackLost, 110, 0)];
+const SILENT: [(What, u8, u8); 2] = [(What::MotorSilent, 1, 0), (What::MotorSilent, 2, 1)];
+
 #[test]
-fn all_packs_lost() {
+fn a_dead_bus() {
+    for (volts, state) in [(-1.0, State::Blind), (0.0, State::Dead)] {
+        let mut w = flying();
+        w.packs.clear();
+        w.motors.clear();
+        w.limits.v_bus = volts;
+        w.run(1500);
+        assert!(w.bus.supply().dead_now() && !w.bus.supply().state().is_dead());
+        w.run(3500);
+        assert_eq!(w.alarms, [Alarm::PackLost, Alarm::NoPower]);
+        assert_eq!(w.take(), [&LOST[..], &SILENT[..], &[supply(state)][..]].concat());
+        // a new pack
+        w.packs = vec![Pack::new(104, 11)];
+        w.motors = vec![1, 2];
+        w.run(1000);
+        assert_eq!(w.bus.supply().state(), State::Good);
+        assert!(w.take().contains(&supply(State::Good)));
+        w.packs.clear();
+        w.motors.clear();
+        w.run(5000);
+        assert_eq!(w.alarms.last(), Some(&Alarm::NoPower));
+    }
+}
+
+#[test]
+fn a_controller_on_a_turning_motor_is_not_a_bus_with_power() {
     let mut w = flying();
     w.packs.clear();
+    w.v_in = 16.0;
     w.run(5000);
-    assert_eq!(w.alarms, [Alarm::PackLost, Alarm::NoPack]);
-    assert_eq!(w.take(), [(What::PackLost, 104, 0), (What::PackLost, 110, 0), (What::NoPack, 0, 0)]);
-    // they come back, and the next loss is an alarm again
-    w.packs = vec![Pack::new(104, 11)];
-    w.run(5000);
+    assert_eq!(w.alarms, [Alarm::PackLost, Alarm::NoPower]);
+    assert_eq!(w.take().last(), Some(&supply(State::Dead)));
+    // this one sends no voltage, only its fault
+    let mut w = flying();
     w.packs.clear();
+    w.fault = 2;
     w.run(5000);
-    assert_eq!(w.alarms.last(), Some(&Alarm::NoPack));
+    assert_eq!(w.alarms.last(), Some(&Alarm::NoPower));
+}
+
+#[test]
+fn a_cut_cable_is_not_a_dead_bus() {
+    let mut w = flying();
+    w.limits.v_bus = 43.0;
+    let packs = core::mem::take(&mut w.packs);
+    w.motors.clear();
+    w.run(5000);
+    assert_eq!(w.alarms, [Alarm::PackLost, Alarm::Silent]);
+    assert_eq!(w.take().last(), Some(&supply(State::Cut)));
+    // then the bus dies
+    w.limits.v_bus = 20.0;
+    w.run(1000);
+    assert_eq!(w.alarms.last(), Some(&Alarm::NoPower));
+    assert_eq!(w.take(), [supply(State::Dead)]);
+    // the cable makes contact again
+    (w.packs, w.motors, w.limits.v_bus) = (packs, vec![1, 2], 43.0);
+    w.run(1000);
+    assert_eq!(w.bus.supply().state(), State::Good);
+    assert_eq!(w.alarms.len(), 3);
+}
+
+#[test]
+fn only_the_packs_are_silent() {
+    for v_in in [0.0, 43.0] {
+        let mut w = flying();
+        w.packs.clear();
+        w.v_in = v_in;
+        w.run(5000);
+        assert_eq!(w.alarms, [Alarm::PackLost, Alarm::Silent]);
+        assert_eq!(w.take(), [&LOST[..], &[supply(State::PacksSilent)][..]].concat());
+    }
+}
+
+#[test]
+fn only_the_motor_controllers_are_silent() {
+    let mut w = flying();
+    w.motors.clear();
+    w.run(5000);
+    assert_eq!(w.alarms, []);
+    assert_eq!(w.take(), [&SILENT[..], &[(What::PwmOnly, 0, 0)][..]].concat());
+}
+
+#[test]
+fn a_pack_without_a_voltage_is_not_weak() {
+    let mut w = flying();
+    w.no_volts = true;
+    w.run(20_000);
+    assert_eq!((&w.alarms[..], w.bus.packs().total(w.now).v_bus), (&[][..], None));
+    let c = w.bus.check(&w.limits, w.now);
+    assert_eq!(c.refusal, Refusal::NoVoltage);
+    // the voltage of the autopilot gives the power
+    w.limits.v_bus = 10.0;
+    w.run(5000);
+    assert_eq!(w.alarms, [Alarm::LowPower]);
+    // no packs is no power
+    w.packs.clear();
+    w.limits.packs = 0;
+    w.run(2000);
+    assert_eq!(w.bus.check(&w.limits, w.now).refusal, Refusal::LowPower);
+}
+
+#[test]
+fn the_sensor_of_the_bus_is_checked_before_arming() {
+    let mut w = flying();
+    w.limits.measured = true;
+    for (volts, refusal, value) in
+        [(f32::NAN, Refusal::BusVoltage, 0), (0.0, Refusal::BusVoltage, 0), (49.0, Refusal::BusVoltage, 490), (54.0, Refusal::None, 0)]
+    {
+        w.limits.v_bus = volts;
+        let c = w.bus.check(&w.limits, w.now);
+        assert_eq!((c.refusal, c.value), (refusal, value));
+    }
+}
+
+#[test]
+fn one_motor_stops() {
+    let mut w = flying();
+    w.throttle = 0.8;
+    w.run(2000);
+    assert_eq!((w.bus.stopped(), w.take()), (None, vec![]));
+    w.stopped = vec![2];
+    w.run(200);
+    assert_eq!(w.bus.stopped(), Some(1));
+    w.stopped.clear();
+    w.run(3000);
+    assert_eq!((w.bus.stopped(), w.take()), (Some(1), vec![(What::MotorStopped, 2, 1)]));
+    w.limits.armed = false;
+    w.run(200);
+    assert_eq!(w.bus.stopped(), None);
 }
 
 #[test]
@@ -432,7 +586,7 @@ fn random_frames() {
         r = r.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (r >> 32) as u32
     };
-    let limits = Limits { power: 3000.0, packs: 2, slots: 200, armed: true, winch: WINCH };
+    let limits = Limits { power: 3000.0, v_bus: 40.0, v_min: 35.0, packs: 2, slots: 200, armed: true, measured: true, winch: WINCH };
     for n in 0..3_000_000u32 {
         let now = n / 4;
         let id = [random() % 256, 100 + random() % 20][(n % 2) as usize];
@@ -440,9 +594,10 @@ fn random_frames() {
         let data = [random().to_be_bytes(), random().to_be_bytes()].concat();
         let frame = Frame::received(c << 8 | id, &data[..(random() % 9) as usize]).unwrap();
         bus.receive(&frame, now);
+        bus.watch_stop((id % 3) as u8, Some([0.5; 2]), now);
         if n.is_multiple_of(40) {
             let t = bus.packs().total(now);
-            assert!(t.v_bus.is_finite() && t.power().is_finite() && t.soc.is_none_or(|s| (0.0..=1.0).contains(&s)));
+            assert!(t.v_bus.is_none_or(f32::is_finite) && t.power(None).is_none_or(f32::is_finite) && t.soc.is_none_or(|s| (0.0..=1.0).contains(&s)));
             bus.tick(&limits, now);
             while bus.pop_event().is_some() {}
             bus.release((random() % 120) as u8, now);

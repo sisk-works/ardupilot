@@ -7,7 +7,9 @@
 use crate::age;
 use crate::faults::Faults;
 use crate::motors::MOTORS;
-use crate::packs::{News, Packs, LOST_MS};
+use crate::packs::{News, Packs, Total};
+use crate::stop::Stop;
+use crate::supply::{self, Controller, State, Supply};
 use crate::winch::{self, End, Winch};
 use vesc_can::monitor::{Release, Releaser};
 use vesc_can::motor::{Motor, Motors};
@@ -17,8 +19,8 @@ use vesc_can::{cmd, Frame};
 pub const MOTOR_SILENT_MS: u32 = 1000;
 /// The packs must be weak for this time. It is longer than a step in the throttle.
 pub const LOW_POWER_MS: u32 = 3000;
-/// Longer than [`LOST_MS`], so that each lost pack is in the messages first
-pub const NO_PACK_MS: u32 = LOST_MS * 2;
+/// The measured voltage of the bus and the voltage of the packs must agree before arming
+pub const VOLTAGE_ERROR: f32 = 0.1;
 
 /// Values from parameters, and the state of the vehicle
 #[repr(C)]
@@ -26,12 +28,24 @@ pub const NO_PACK_MS: u32 = LOST_MS * 2;
 pub struct Limits {
     /// W, the packs must be able to give this. 0 = no limit
     pub power: f32,
+    /// V, the bus from a sensor of the autopilot. Negative = no value
+    pub v_bus: f32,
+    /// V, a lower bus is dead. 0 = voltages do not count
+    pub v_min: f32,
     /// Packs that must carry the bus before arming
     pub packs: u8,
     /// Battery slots for single packs
     pub slots: u8,
     pub armed: bool,
+    /// The autopilot must have a value for `v_bus`
+    pub measured: bool,
     pub winch: winch::Setup,
+}
+
+impl Limits {
+    fn measured(&self) -> Option<f32> {
+        Some(self.v_bus).filter(|v| v.is_finite() && *v >= 0.0)
+    }
 }
 
 /// What happened, for a message to the operator
@@ -50,7 +64,8 @@ pub enum What {
     ReleaseFailed = 7,
     /// `value` is the power in W
     LowPower = 8,
-    NoPack = 9,
+    /// `n` is the [`State`] of the bus, `value` its voltage in 0.1 V, 0 = not known
+    Supply = 9,
     /// `n` is the number of the motor
     MotorFound = 10,
     MotorSilent = 11,
@@ -66,6 +81,10 @@ pub enum What {
     WinchPack = 17,
     /// The controller or the main loop was silent
     WinchStopped = 18,
+    /// Motor `n` does not turn as its command says
+    MotorStopped = 19,
+    /// All motor controllers are silent, but the bus has power: they work with the PWM
+    PwmOnly = 20,
 }
 
 /// `id` is the CAN ID of the pack or the motor controller
@@ -90,8 +109,10 @@ pub enum Alarm {
     LowPower = 1,
     PackLost = 2,
     PackFault = 3,
-    /// No pack carries the bus
-    NoPack = 4,
+    /// No pack and maybe no motor controller sends, but the bus has power
+    Silent = 4,
+    /// The bus has no power
+    NoPower = 5,
 }
 
 /// Answer to a request for a release
@@ -128,6 +149,10 @@ pub enum Refusal {
     LowPower = 6,
     /// The controller of the winch does not send status 1 and 5
     WinchSilent = 7,
+    /// The packs that carry the bus send no voltage, so their power is not known
+    NoVoltage = 8,
+    /// The autopilot has no value for the bus, or a wrong one. `value` is in 0.1 V
+    BusVoltage = 9,
 }
 
 #[repr(C)]
@@ -206,7 +231,10 @@ pub struct Bus {
     events: Events,
     alarm: Alarm,
     low_power: Lasting,
-    no_pack: Lasting,
+    supply: Supply,
+    stop: Stop,
+    stop_told: bool,
+    pwm_only: Lasting,
     /// A pack carried the bus since the start. If not, the vehicle has another battery.
     has_packs: bool,
     winch: Winch,
@@ -239,6 +267,20 @@ impl Bus {
         self.faults.receive(self.ids.get(..usize::from(self.count)).unwrap_or(&[]), frame).is_some() || self.packs.receive(frame, now)
     }
 
+    /// Call it after [`Bus::receive`] took a status 1. `commands`: see [`crate::motors::Motors::pair`].
+    pub fn watch_stop(&mut self, id: u8, commands: Option<[f32; 2]>, now: u32) {
+        let [first, second, ..] = self.ids;
+        let (Some(commands), Some(a), Some(b)) = (commands, self.status.get(first), self.status.get(second)) else { return };
+        let n = if id == first {
+            0
+        } else if id == second {
+            1
+        } else {
+            return;
+        };
+        self.stop.on_status(n, [a, b], commands, now);
+    }
+
     /// The next frame to send, or `None`. Motor commands are in [`crate::motors`].
     pub fn next_frame(&mut self, now: u32) -> Option<Frame> {
         let ids = self.ids.get(..usize::from(self.count)).unwrap_or(&[]);
@@ -268,6 +310,13 @@ impl Bus {
         });
         self.watch_release();
         self.watch_motors(now);
+        if let Some((n, id)) = self.stop.stopped().and_then(|n| Some((n, *self.ids.get(usize::from(n))?))) {
+            if !core::mem::replace(&mut self.stop_told, true) {
+                self.events.push(Event { what: What::MotorStopped, id, n, value: 0 });
+            }
+        } else {
+            self.stop_told = false;
+        }
         self.watch_winch(limits, now);
         alarm = alarm.max(self.watch_power(limits, now));
         // An event on the ground must not start a failsafe after the takeoff.
@@ -327,21 +376,62 @@ impl Bus {
         let total = self.packs.total(now);
         self.has_packs |= total.sharing > 0;
         if !limits.armed {
-            (self.low_power, self.no_pack) = (Lasting::default(), Lasting::default());
+            (self.low_power, self.pwm_only) = (Lasting::default(), Lasting::default());
+            self.supply.reset();
+            self.stop.reset();
             return Alarm::None;
         }
-        let power = total.power();
-        let weak = limits.power > 0.0 && power < limits.power && total.sharing > 0;
+        let power = total.power(limits.measured());
+        let weak = limits.power > 0.0 && total.sharing > 0 && power.is_some_and(|p| p < limits.power);
         let mut alarm = Alarm::None;
         if self.low_power.update(weak, LOW_POWER_MS, now) {
-            self.events.push(Event { what: What::LowPower, value: whole(power), ..Event::default() });
+            self.events.push(Event { what: What::LowPower, value: whole(power.unwrap_or(0.0)), ..Event::default() });
             alarm = Alarm::LowPower;
         }
-        if self.no_pack.update(total.sharing == 0 && self.has_packs, NO_PACK_MS, now) {
-            self.events.push(Event { what: What::NoPack, ..Event::default() });
-            alarm = Alarm::NoPack;
+        alarm.max(self.watch_supply(limits, &total, now))
+    }
+
+    fn watch_supply(&mut self, limits: &Limits, total: &Total, now: u32) -> Alarm {
+        if !self.has_packs {
+            return Alarm::None;
+        }
+        let (status, faults) = (&self.status, &self.faults);
+        let live = |m: &&Motor| m.alive(now, MOTOR_SILENT_MS);
+        let controllers = (0u8..).zip(self.ids()).filter_map(|(n, id)| {
+            let m = status.get(*id).filter(live)?;
+            Some(Controller { volts: m.t_status5.filter(|t| age(now, *t) < MOTOR_SILENT_MS).map(|_| m.v_in), fault: faults.code(n) })
+        });
+        let motors = self.ids().iter().filter(|id| **id != limits.winch.id);
+        let silent = self.count > 0 && !motors.clone().any(|id| status.get(*id).filter(live).is_some());
+        let seen = supply::see(total.sharing > 0, controllers, limits.measured(), limits.v_min);
+        let volts = limits.measured().unwrap_or_else(|| motors.filter_map(|id| status.get(*id).filter(live)).fold(0.0, |v, m| v.max(m.v_in)));
+        let alarm = match self.supply.update(seen, now) {
+            None | Some((State::None, State::Good)) => Alarm::None,
+            Some((_, new)) => {
+                self.events.push(Event { what: What::Supply, n: new as u8, value: whole(volts * 10.0), ..Event::default() });
+                match new {
+                    State::PacksSilent | State::Cut => Alarm::Silent,
+                    State::Dead | State::Blind => Alarm::NoPower,
+                    State::None | State::Good => Alarm::None,
+                }
+            }
+        };
+        if self.pwm_only.update(silent && total.sharing > 0, MOTOR_SILENT_MS, now) {
+            self.events.push(Event { what: What::PwmOnly, ..Event::default() });
         }
         alarm
+    }
+
+    /// State of an armed vehicle for failsafes: the bus has power, or how it lost it
+    #[must_use]
+    pub const fn supply(&self) -> &Supply {
+        &self.supply
+    }
+
+    /// The motor that stopped, 0 or 1. It stays until the vehicle is disarmed.
+    #[must_use]
+    pub const fn stopped(&self) -> Option<u8> {
+        self.stop.stopped()
     }
 
     pub fn pop_event(&mut self) -> Option<Event> {
@@ -433,8 +523,22 @@ impl Bus {
         if total.sharing < limits.packs {
             return Check { refusal: Refusal::FewPacks, n: total.sharing, value: u16::from(limits.packs), ..Check::default() };
         }
-        if limits.power > 0.0 && total.power() < limits.power {
-            return Check { refusal: Refusal::LowPower, value: whole(total.power()), ..Check::default() };
+        if limits.power > 0.0 {
+            // the sensor does not replace a pack that does not work as it must
+            let (refusal, power) = match total.power(None) {
+                None if total.sharing > 0 => (Refusal::NoVoltage, 0.0),
+                power => (Refusal::LowPower, power.unwrap_or(0.0)),
+            };
+            if power < limits.power {
+                return Check { refusal, value: whole(power), ..Check::default() };
+            }
+        }
+        if limits.measured {
+            let volts = limits.measured().unwrap_or(0.0);
+            let wrong = total.v_bus.is_some_and(|v| (v - volts).abs() > v.abs() * VOLTAGE_ERROR);
+            if wrong || volts < limits.v_min {
+                return Check { refusal: Refusal::BusVoltage, value: whole(volts * 10.0), ..Check::default() };
+            }
         }
         Check::default()
     }
