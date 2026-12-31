@@ -78,7 +78,7 @@ BATT_LOW_MAH,3000           # EST, 30 % in the total: a swap is still possible o
 BATT_CRT_MAH,1500           # EST, 15 % in the total: land now
 BATT_LOW_VOLT,40            # V, EST, the bus has 41.6 V or more in steady state, and the motors get less current from 39.5 V
 BATT_LOW_TIMER,10           # s, a load step makes a short dip to 36.9 V
-BATT_FS_LOW_ACT,1           # return and land: low charge, low power, a pack lost, a pack with a fault, a cut CAN cable
+BATT_FS_LOW_ACT,1           # return and land: low charge, low power, all packs hot, a pack lost, a pack with a fault, a cut CAN cable
 BATT_FS_CRT_ACT,2           # land: critical charge, or no pack carries the bus. Without power it glides, see AUTOLAND_GLIDE
 VESC_PACKS,2                # two packs must carry the bus before takeoff, then one can fail
 VESC_PWR_LOW,700            # W, EST, more than the 490 W of the cruise and less than the 1,000 W of one pack, so a swap is no failsafe
