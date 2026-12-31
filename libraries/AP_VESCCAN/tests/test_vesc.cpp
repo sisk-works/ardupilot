@@ -211,6 +211,8 @@ TEST(VESC, battery_packs)
     EXPECT_TRUE(p.in_dock);
     EXPECT_FALSE(p.lost);
     EXPECT_FALSE(p.charging);
+    EXPECT_TRUE(p.ready);
+    EXPECT_FALSE(p.hot);
     EXPECT_FLOAT_EQ(p.v_pack, 56.25);
     EXPECT_FLOAT_EQ(p.v_bus, 56);
     EXPECT_FLOAT_EQ(p.i_pack, 10);
@@ -274,6 +276,57 @@ TEST(VESC, battery_packs)
         EXPECT_EQ(s.dead_now, volts < 40);
         EXPECT_EQ(ap_vesc_take_alarm(&v), volts > 40 ? AP_VESC_ALARM_SILENT : AP_VESC_ALARM_NO_POWER);
     }
+}
+
+TEST(VESC, heat_of_a_pack)
+{
+    static ap_vesc v;
+    ASSERT_TRUE(ap_vesc_init(&v, nullptr, 0));
+    ap_vesc_limits l {};
+    ap_vesc_check c;
+    ap_vesc_pack p;
+    l.slots = 1;
+    pack_frames(v, 100, AP_VESC_PACK_SHARING | 0x40, 1000);
+    ap_vesc_tick(&v, &l, 1000);
+    EXPECT_FALSE(ap_vesc_may_arm(&v, &l, 1000, &c));
+    EXPECT_EQ(c.refusal, AP_VESC_REFUSE_PACK_WARM);
+    EXPECT_EQ(c.id, 100);
+    EXPECT_EQ(c.value, 0);
+    // three cells with 43.5 C at most. The board has 60 C
+    EXPECT_TRUE(receive(v, 43U << 8 | 100, { 0, 4, 0x0F, 0xA0, 0x10, 0xFE, 0x10, 0x68 }, 1000));
+    EXPECT_TRUE(receive(v, 43U << 8 | 100, { 3, 4, 0x17, 0x70 }, 1000));
+    EXPECT_FALSE(ap_vesc_may_arm(&v, &l, 1000, &c));
+    EXPECT_EQ(c.value, 435);
+    ASSERT_TRUE(ap_vesc_get_pack(&v, 0, 1000, &p));
+    EXPECT_FALSE(p.ready || p.hot);
+    EXPECT_EQ(p.state, AP_VESC_PACK_SHARING);
+    EXPECT_EQ(p.temp_cc[1], 4350);
+    // hot for 3 s
+    l.armed = true;
+    ap_vesc_event e;
+    uint8_t alarm = AP_VESC_NO_ALARM;
+    bool all_hot = false;
+    for (uint32_t t = 1100; t < 5000; t += 100) {
+        pack_frames(v, 100, AP_VESC_PACK_SHARING | 0x60, t);
+        ap_vesc_tick(&v, &l, t);
+        while (ap_vesc_next_event(&v, &e)) {
+            if (e.what == AP_VESC_ALL_HOT) {
+                all_hot = true;
+                EXPECT_EQ(t, 4100U);
+                EXPECT_EQ(e.n, 0);
+                EXPECT_EQ(e.value, 435);
+            }
+        }
+        const uint8_t new_alarm = ap_vesc_take_alarm(&v);
+        if (new_alarm != AP_VESC_NO_ALARM) {
+            EXPECT_EQ(alarm, AP_VESC_NO_ALARM);
+            alarm = new_alarm;
+        }
+    }
+    EXPECT_TRUE(all_hot);
+    EXPECT_EQ(alarm, AP_VESC_ALARM_HOT);
+    ASSERT_TRUE(ap_vesc_get_pack(&v, 0, 5000, &p));
+    EXPECT_TRUE(p.hot);
 }
 
 TEST(VESC, release_of_a_pack_needs_two_frames_and_another_pack)
@@ -415,7 +468,7 @@ TEST(VESC, random_frames)
         }
         ap_vesc_event e;
         while (ap_vesc_next_event(&v, &e)) {
-            ASSERT_LE(e.what, AP_VESC_WINCH_STOPPED);
+            ASSERT_LE(e.what, AP_VESC_ALL_HOT);
         }
     }
 }

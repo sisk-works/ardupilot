@@ -17,8 +17,10 @@
 
 #if AP_VESCCAN_ENABLED
 
+#include <AP_AHRS/AP_AHRS.h>
 #include <AP_BattMonitor/AP_BattMonitor.h>
 #include <AP_BoardConfig/AP_BoardConfig.h>
+#include <AP_GPS/AP_GPS.h>
 #include <AP_Logger/AP_Logger.h>
 #include <GCS_MAVLink/GCS.h>
 #include <SRV_Channel/SRV_Channel.h>
@@ -285,6 +287,22 @@ float AP_VESCCAN::bus_voltage() const
     return -1;
 }
 
+/*
+  a value that is missing is no proof. When the autopilot started again in
+  the air, a pack can hang on the line of the winch
+ */
+bool AP_VESCCAN::on_ground() const
+{
+#if AP_GPS_ENABLED
+    float airspeed;
+    return !hal.util->was_watchdog_reset() &&
+           AP::gps().status() >= AP_GPS_FixType::FIX_3D && AP::gps().ground_speed() < 3 &&
+           AP::ahrs().airspeed_EAS(airspeed) && airspeed < 8;
+#else
+    return false;
+#endif
+}
+
 ap_vesc_limits AP_VESCCAN::limits() const
 {
     ap_vesc_limits l {};
@@ -295,6 +313,7 @@ ap_vesc_limits AP_VESCCAN::limits() const
     l.packs = constrain_int16(_min_packs, 0, 20);
     l.slots = _num_slots;
     l.armed = hal.util->get_soft_armed();
+    l.ground = _winch_id != 0 && on_ground();
     l.winch.id = _winch_id;
     l.winch.steps = _winch_steps;
     l.winch.amps = _winch_amps;
@@ -369,6 +388,12 @@ bool AP_VESCCAN::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
     case AP_VESC_REFUSE_PACK_FAULT:
         hal.util->snprintf(failure_msg, failure_msg_len, "Pack %u: has a fault", unsigned(c.id));
         break;
+    case AP_VESC_REFUSE_PACK_WARM: {
+        char cells[24];
+        cells_text(c.value, cells, sizeof(cells));
+        hal.util->snprintf(failure_msg, failure_msg_len, "Pack %u: not ready, %s", unsigned(c.id), cells);
+        break;
+    }
     case AP_VESC_REFUSE_FEW_PACKS:
         hal.util->snprintf(failure_msg, failure_msg_len, "VESC: %u of %u packs carry the bus", unsigned(c.n), unsigned(c.value));
         break;
@@ -428,6 +453,16 @@ void AP_VESCCAN::battery_name(uint8_t slot, char *buf, uint8_t len) const
     }
 }
 
+// the warmest cell in 0.1 C, 0 = not known
+void AP_VESCCAN::cells_text(uint16_t value, char *buf, uint8_t len)
+{
+    if (value == 0) {
+        hal.util->snprintf(buf, len, "no cell data");
+    } else {
+        hal.util->snprintf(buf, len, "cells have %.1f C", value * 0.1);
+    }
+}
+
 void AP_VESCCAN::controller_name(uint8_t n, uint8_t id, char *buf, uint8_t len) const
 {
     if (n >= _num_motors) {
@@ -479,6 +514,8 @@ void AP_VESCCAN::show_event(const ap_vesc_event &e) const
     const unsigned id = e.id;
     char name[32];
     controller_name(e.n, e.id, name, sizeof(name));
+    char cells[24];
+    cells_text(e.value, cells, sizeof(cells));
     switch (ap_vesc_what(e.what)) {
     case AP_VESC_NOTHING:
         break;
@@ -543,6 +580,15 @@ void AP_VESCCAN::show_event(const ap_vesc_event &e) const
     case AP_VESC_PWM_ONLY:
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Motors silent on CAN: they obey the PWM");
         break;
+    case AP_VESC_PACK_WARM:
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: warm, %s, fly shorter", id, cells);
+        break;
+    case AP_VESC_PACK_HOT:
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: hot, %s", id, cells);
+        break;
+    case AP_VESC_ALL_HOT:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "All packs hot, %s: %s", cells, e.n != 0 ? "pickup goes on" : "land");
+        break;
     }
 }
 
@@ -592,7 +638,8 @@ void AP_VESCCAN::write_log()
         // @Field: Vbus: voltage of the bus at the pack
         // @Field: Ibus: current into the bus
         // @Field: Imax: largest current that the pack can give now
-        AP::logger().WriteStreaming("VPCK", "TimeUS,Inst,ID,Ser,St,Lost,Vbus,Ibus,Imax", "s#----vAA", "F-----000", "QBBIBBfff",
+        // @Field: Heat: 0 ready for a takeoff, 1 not ready, 2 heat reduces the power. 1 and 2 also without cell data
+        AP::logger().WriteStreaming("VPCK", "TimeUS,Inst,ID,Ser,St,Lost,Vbus,Ibus,Imax,Heat", "s#----vAA-", "F-----000-", "QBBIBBfffB",
                                     AP_HAL::micros64(),
                                     _slot_instance[i],
                                     p.id,
@@ -601,7 +648,8 @@ void AP_VESCCAN::write_log()
                                     uint8_t(p.lost),
                                     double(p.v_bus),
                                     double(p.i_bus),
-                                    double(p.i_max));
+                                    double(p.i_max),
+                                    uint8_t(p.hot ? 2 : p.ready ? 0 : 1));
     }
 }
 #endif  // HAL_LOGGING_ENABLED

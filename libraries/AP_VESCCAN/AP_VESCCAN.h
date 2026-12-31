@@ -164,11 +164,13 @@ private:
 
     float throttle(uint8_t channel) const;
     ap_vesc_limits limits() const;
+    bool on_ground() const;
     void show_supply(enum ap_vesc_supply_state state, float volts) const;
     void show_event(const ap_vesc_event &event) const;
     void show_winch(MAV_SEVERITY severity, const char *text) const;
     bool winch(ap_winch &w) const { auto *d = _driver.load(); return _winch_id != 0 && d != nullptr && d->winch(w); }
     void battery_name(uint8_t slot, char *buf, uint8_t len) const;
+    static void cells_text(uint16_t value, char *buf, uint8_t len);
     void controller_name(uint8_t n, uint8_t id, char *buf, uint8_t len) const;
 #if HAL_LOGGING_ENABLED
     void write_log();
