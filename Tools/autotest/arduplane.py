@@ -17690,7 +17690,7 @@ return update, 200
         finally:
             bus.close()
 
-    def setup_vesc_bus(self, bus, parameters):
+    def setup_vesc_bus(self, bus, parameters, model=None):
         '''two packs of 44 V, and a battery monitor for the voltage of the bus'''
         self.set_parameters({
             "CAN_P1_DRIVER": 1,
@@ -17705,7 +17705,7 @@ return update, 200
             "BATT_FS_LOW_ACT": 1,       # RTL
             "SIM_ESC_TELEM": 0,         # the telemetry comes from the bus
         })
-        self.customise_SITL_commandline(["--sim-periph-lockstep"])
+        self.customise_SITL_commandline(["--sim-periph-lockstep"], model=model)
         self.set_parameters({
             "BATT4_VOLT_PIN": 13,
             "BATT4_VOLT_MULT": 10.1 * 44 / 12.6,        # the battery of the simulation has 12.6 V at most
@@ -17862,6 +17862,130 @@ return update, 200
         thrust(True)
         self.set_rc(3, 1000)
         self.disarm_vehicle(force=True)
+
+    def VESCGlideLanding(self):
+        '''land without power of the motors'''
+        bus = vesc_bus.Process()
+        try:
+            self.fly_vesc_glide_landing(bus)
+        finally:
+            bus.close()
+
+    def fly_vesc_glide_landing(self, bus):
+        '''the test VESCGlideLanding with a running simulation of the bus'''
+        self.setup_vesc_bus(bus, {
+            "VESC_BUS_MIN": 35,
+            "BATT_FS_CRT_ACT": 2,       # land
+            "AIRSPEED_CRUISE": 15,
+            "AUTOLAND_GLIDE": 12,
+            "RTL_AUTOLAND": 2,
+            "LAND_FLARE_ALT": 3,
+            "LAND_FLARE_SEC": 2,
+            "LAND_DISARMDELAY": 5,
+            "TECS_LAND_ARSPD": 14,
+            "RNGFND1_TYPE": 100,
+            "RNGFND1_MIN": 0.1,
+            "RNGFND1_MAX": 40,
+            "RNGFND_LANDING": 1,
+            "SIM_SONAR_SCALE": 10,
+            "SIM_WIND_DIR": 90,
+        }, model="plane:plane-glide.json")    # the usual model glides only 3:1
+        mav = mavutil.mavlink
+        # the landing goes to the north
+        self.upload_simple_relhome_mission([
+            (mav.MAV_CMD_NAV_TAKEOFF, 0, 0, 50),
+            (mav.MAV_CMD_NAV_WAYPOINT, 600, 600, 80),
+            self.create_MISSION_ITEM_INT(mav.MAV_CMD_DO_LAND_START),
+            (mav.MAV_CMD_NAV_WAYPOINT, -600, 0, 60),
+            (mav.MAV_CMD_NAV_LAND, 5, 0, 0),
+        ])
+
+        home = self.home_position_as_location()     # a disarmed aircraft moves it
+
+        def fly_to(north, east, up, wind):
+            '''take off, and go to this place in GUIDED'''
+            self.set_parameter("SIM_WIND_SPD", wind)
+            self.takeoff(alt=60, mode='TAKEOFF')
+            self.change_mode('GUIDED')
+            there = self.offset_location_ne(home, north, east)
+            self.send_do_reposition(Location(there.lat, there.lng, up, AltFrame.ABOVE_HOME))
+            self.wait_location(there, accuracy=150, height_accuracy=None, timeout=300)
+            self.wait_altitude(up - 8, up + 8, relative=True, timeout=300)
+            self.context_clear_collection('STATUSTEXT')
+
+        def kill():
+            self.set_bus_volts(bus, 5)
+            bus.command("cut", 1)
+
+        def landed(heading):
+            '''flare, wings level, disarm. Gives the distance to home'''
+            text = self.wait_text("Flare .*", regex=True, check_context=True, timeout=300)
+            self.progress("Flare: %s" % text)
+            height, sink, speed = [float(v) for v in re.match(
+                r"Flare ([-\d.]+)m sink=([-\d.]+) speed=([-\d.]+)", text).groups()]
+            m = self.assert_receive_message('ATTITUDE')
+            roll, yaw = math.degrees(m.roll), math.degrees(m.yaw) % 360
+            self.progress("height %.1f sink %.1f speed %.1f roll %.1f yaw %.1f" % (height, sink, speed, roll, yaw))
+            if not 1.5 < height < 8 or abs(roll) > 8:
+                raise NotAchievedException("Bad flare: %s, roll %.1f" % (text, roll))
+            if heading is not None and abs((yaw - heading + 180) % 360 - 180) > 25:
+                raise NotAchievedException("Bad direction: %.0f, want %.0f" % (yaw, heading))
+            self.wait_disarmed(timeout=60)
+            hits = [t.text for t in self.context_collection('STATUSTEXT') if "Hit ground" in t.text]
+            self.progress("Ground contact: %s" % str(hits))
+            return self.get_distance(home, self.get_location())
+
+        def again():
+            bus.command("cut", 0)
+            self.set_bus_volts(bus, 44)
+            self.reboot_sitl()
+            self.wait_ready_to_arm()
+
+        for name, north, east, up, wind, limit in (
+                ("a reachable landing", -500, 500, 120, 0, 250),
+                ("the same with wind", -500, 500, 150, 6, 250),
+                ("much height", -300, -300, 300, 0, 250),
+        ):
+            self.start_subtest("Glide to %s" % name)
+            fly_to(north, east, up, wind)
+            kill()
+            self.wait_mode('AUTOLAND')
+            self.wait_statustext("Glide to the landing", check_context=True)
+            distance = landed(0)
+            self.progress("RESULT %s: %.0f m from the landing point" % (name, distance))
+            if distance > limit:
+                raise NotAchievedException("Landed %.0f m from the landing point" % distance)
+            again()
+
+        self.start_subtest("The landing is not reachable: land into the wind")
+        fly_to(1200, 1200, 100, 6)
+        kill()
+        self.wait_mode('AUTOLAND')
+        self.wait_statustext("Landing not reachable", check_context=True)
+        self.wait_statustext("Landing here", check_context=True, timeout=120)
+        landed(90)
+        again()
+
+        self.start_subtest("Little height, and the wind from behind")
+        fly_to(1200, -1200, 40, 6)
+        self.wait_heading(270, accuracy=20, timeout=120)
+        kill()
+        self.wait_mode('AUTOLAND')
+        landed(None)
+        again()
+
+        self.start_subtest("Power comes back in the glide")
+        fly_to(-500, 500, 120, 0)
+        kill()
+        self.wait_mode('AUTOLAND')
+        self.delay_sim_time(5, "some glide")
+        self.set_bus_volts(bus, 44)
+        bus.command("cut", 0)
+        # the return goes to the landing of the mission
+        self.wait_mode('AUTO')
+        self.wait_servo_channel_value(3, 1150, timeout=20, comparator=operator.gt)
+        self.wait_disarmed(timeout=300)
+        self.clear_mission(mav.MAV_MISSION_TYPE_MISSION)
 
     def VESCWinch(self):
         '''a winch with a VESC motor controller'''
@@ -18119,6 +18243,7 @@ return update, 200
         text("Battery 1 is low")
         self.wait_mode('RTL')
         self.fly_home_land_and_disarm()
+
 
     def CompanionPort(self):
         '''a MAVLink port that permits only a short list of messages'''
@@ -18704,6 +18829,7 @@ return update, 200
             self.PPPPeriph,
             self.VESCBus,
             self.VESCPowerLoss,
+            self.VESCGlideLanding,
             self.VESCWinch,
             self.BackupBattery,
             self.CompanionPort,

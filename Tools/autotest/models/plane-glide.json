@@ -1,0 +1,6 @@
+# The plane of the simulation with a folding propeller: 11 m over the ground
+# for each metre of height at 15 m/s. The values that are not here are the
+# usual ones. "plane:plane-glide.json" as the model selects it.
+{
+    "c_drag_p": 0.025
+}
