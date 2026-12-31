@@ -57,6 +57,11 @@ void Plane::throttle_slew_limit()
         slewrate = g.takeoff_throttle_slewrate;
     }
 #endif
+#if AP_VESCCAN_ENABLED
+    if (g2.motor_stop.active()) {
+        slewrate = 0;
+    }
+#endif
     SRV_Channels::set_slew_rate(SRV_Channel::k_throttle,      slewrate, 100, G_Dt);
     SRV_Channels::set_slew_rate(SRV_Channel::k_throttleLeft,  slewrate, 100, G_Dt);
     SRV_Channels::set_slew_rate(SRV_Channel::k_throttleRight, slewrate, 100, G_Dt);
@@ -608,6 +613,10 @@ float Plane::apply_throttle_limits(float throttle_in)
     throttle_watt_limiter(min_throttle, max_throttle);
 #endif
 
+#if AP_VESCCAN_ENABLED
+    g2.motor_stop.throttle_limits(min_throttle, max_throttle);
+#endif
+
     // Do a sanity check on them. Constrain down if necessary.
     min_throttle = MIN(min_throttle, max_throttle);
 
@@ -779,6 +788,13 @@ void Plane::set_servos_flaps(void)
         }
     }
 
+#if AP_VESCCAN_ENABLED
+    if (g2.motor_stop.active() && flight_stage != AP_FixedWing::FlightStage::LAND) {
+        // one motor carries the aircraft better without flaps
+        auto_flap_percent = 0;
+    }
+#endif
+
     // manual flap input overrides auto flap input
     if (abs(manual_flap_percent) > auto_flap_percent) {
         auto_flap_percent = manual_flap_percent;
@@ -823,6 +839,9 @@ void Plane::servos_twin_engine_mix(void)
         throttle_left  = constrain_float(throttle + 50 * rudder_dt, 0, 100);
         throttle_right = constrain_float(throttle - 50 * rudder_dt, 0, 100);
     }
+#if AP_VESCCAN_ENABLED
+    g2.motor_stop.mix(throttle_left, throttle_right);
+#endif
     if (!arming.is_armed_and_safety_off()) {
         if (arming.arming_required() == AP_Arming::Required::YES_ZERO_PWM) {
             SRV_Channels::set_output_limit(SRV_Channel::k_throttleLeft, SRV_Channel::Limit::ZERO_PWM);

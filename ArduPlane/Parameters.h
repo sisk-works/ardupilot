@@ -602,6 +602,10 @@ public:
 #if AP_PLANE_SYSTEMID_ENABLED
     AP_SystemID systemid;
 #endif
+
+#if AP_VESCCAN_ENABLED
+    MotorStop motor_stop;
+#endif
 };
 
 extern const AP_Param::Info var_info[];

@@ -1354,6 +1354,12 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     AP_GROUPINFO("GUIDED_GA_TIME", 45, ParametersG2, guided_ga_time, 0.7),
 #endif
 
+#if AP_VESCCAN_ENABLED
+    // @Group: MSTOP_
+    // @Path: motor_stop.cpp
+    AP_SUBGROUPINFO(motor_stop, "MSTOP_", 46, ParametersG2, MotorStop),
+#endif
+
     AP_GROUPEND
 };
 

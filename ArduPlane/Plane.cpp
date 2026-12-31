@@ -526,6 +526,10 @@ void Plane::update_control_mode(void)
 
     control_mode->update();
 
+#if AP_VESCCAN_ENABLED
+    g2.motor_stop.update();
+#endif
+
 #if MODE_AUTOLAND_ENABLED
     mode_autoland.check_takeoff_direction();
 #endif

@@ -74,4 +74,5 @@ enum class ModeReason : uint8_t {
   FIXED_WING_AUTOLAND = 54,
   FENCE_REENABLE = 55,
   GUIDED_GO_AROUND = 56,
+  MOTOR_STOP = 57,
 };

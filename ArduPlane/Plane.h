@@ -121,6 +121,7 @@
 #endif // AP_PLANE_CUSTOMCONTROL_ENABLED
 
 #include "RC_Channel_Plane.h"     // RC Channel Library
+#include "motor_stop.h"
 #include "Parameters.h"
 #if AP_ADSB_AVOIDANCE_ENABLED
 #include "avoidance_adsb.h"
@@ -193,6 +194,9 @@ public:
 #endif
 #if AP_PLANE_SYSTEMID_ENABLED
     friend class AP_SystemID;
+#endif
+#if AP_VESCCAN_ENABLED
+    friend class MotorStop;
 #endif
 
     Plane(void);

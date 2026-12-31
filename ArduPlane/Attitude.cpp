@@ -472,6 +472,10 @@ void Plane::stabilize()
         plane.control_mode->run();
     }
 
+#if AP_VESCCAN_ENABLED
+    g2.motor_stop.add_rudder();
+#endif
+
     /*
       see if we should zero the attitude controller integrators. 
      */
