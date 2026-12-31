@@ -17987,6 +17987,224 @@ return update, 200
         self.wait_disarmed(timeout=300)
         self.clear_mission(mav.MAV_MISSION_TYPE_MISSION)
 
+    def VESCMotorStop(self):
+        '''one of two motors stops in flight'''
+        bus = vesc_bus.Process()
+        try:
+            self.fly_vesc_motor_stop(bus)
+        finally:
+            bus.close()
+
+    def fly_vesc_motor_stop(self, bus):
+        '''the test VESCMotorStop with a running simulation of the bus'''
+        left, right, flap, clutch = 9, 10, 8, 14
+        bus.command("motor", 2)
+        bus.command("winch", 10, 1000)
+        self.setup_vesc_bus(bus, {
+            "VESC_BM": 1 << 8 | 1 << 9,
+            "SERVO9_FUNCTION": 73,
+            "SERVO10_FUNCTION": 74,
+            "SERVO9_MIN": 1000,
+            "SERVO9_MAX": 2000,
+            "SERVO10_MIN": 1000,
+            "SERVO10_MAX": 2000,
+            "SERVO8_FUNCTION": 3,       # flap
+            "SERVO8_MIN": 1000,
+            "SERVO8_MAX": 2000,
+            "FLAP_1_SPEED": 30,         # always
+            "FLAP_1_PERCNT": 50,
+            "VESC_WN_ID": 10,
+            "VESC_WN_STEPS": 1000,
+            "VESC_WN_AMPS": 40,
+            "VESC_WN_HOLD": 60,
+            "VESC_WN_SPEED": 2,
+            "VESC_WN_LENGTH": 15,
+            "SERVO14_FUNCTION": 133,    # clutch of the winch
+            "SERVO14_MIN": 1100,
+            "SERVO14_MAX": 1900,
+            "VESC_BUS_MIN": 35,
+            "MSTOP_BANK": 4,
+            "MSTOP_SPD": 20,
+            "MSTOP_RUD": 60,
+            "SIM_WIND_SPD": 0,
+        })
+
+        def fly():
+            self.wait_ready_to_arm()
+            self.takeoff(60, mode='TAKEOFF')
+            self.change_mode('GUIDED')
+            self.delay_sim_time(15, "steady flight")
+            self.context_clear_collection('STATUSTEXT')
+
+        def no_stop(seconds, reason):
+            self.delay_sim_time(seconds, reason)
+            texts = [t.text for t in self.context_collection('STATUSTEXT') if "stopped" in t.text]
+            if texts:
+                raise NotAchievedException("A stop that is none: %s" % str(texts))
+
+        def line_out():
+            self.run_cmd(mavutil.mavlink.MAV_CMD_DO_WINCH, p1=1, p2=1, p3=6)
+            self.assert_receive_message('WINCH_STATUS', timeout=15, condition="WINCH_STATUS.line_length>5.8")
+            if bus.status()['winch']['free']:
+                raise NotAchievedException("The winch does not hold the line")
+            self.assert_servo_channel_value(clutch, 1100)
+
+        def stop(motor, text):
+            '''gives the time to the reaction'''
+            before = self.get_sim_time()
+            bus.command("motor-stop", motor, 1)
+            self.wait_text(text, check_context=True, timeout=5)
+            seconds = self.get_sim_time_cached() - before
+            self.progress("RESULT motor %u: %.2f s to the reaction" % (motor, seconds))
+            if seconds > 0.5:
+                raise NotAchievedException("The reaction came after %.2f s" % seconds)
+
+        def roll_is(degrees):
+            self.wait_roll(degrees, 1.5, timeout=4, absolute_value=False, minimum_duration=2)
+
+        self.start_subtest("What is not a stop")
+        fly()
+        self.wait_servo_channel_in_range(flap, 1450, 1550)
+        bus.command("motor-speed", 2, 0)
+        no_stop(3, "a controller without a speed value")
+        bus.command("motor-speed", 2, 1)
+        no_stop(2, "both motors work")
+        bus.command("motor-off", 1)
+        no_stop(3, "one controller is silent")
+        bus.command("motor", 1)
+        no_stop(3, "it is back")
+        self.set_rc(3, 1000)
+        self.change_mode('FBWA')
+        no_stop(3, "both motors stop on command")
+        self.set_rc(3, 1700)
+        no_stop(5, "both motors start")
+        self.change_mode('GUIDED')
+        self.set_rc(3, 1000)
+        no_stop(10, "GUIDED")
+
+        self.start_subtest("The left motor stops")
+        line_out()
+        stop(1, "Left motor stopped, line released")
+        self.wait_servo_channel_value(left, 1000, timeout=1)
+        self.wait_servo_channel_in_range(right, 1700, 1900, timeout=1)
+        self.assert_mode('RTL')
+        self.wait_servo_channel_value(flap, 1000, timeout=10)
+        roll_is(4)
+        if not bus.status()['winch']['free']:
+            raise NotAchievedException("The winch holds the line")
+        self.assert_servo_channel_value(clutch, 1900)
+        self.delay_sim_time(10, "end of the first part")
+        self.wait_distance_to_home(0, 200, timeout=120)
+        self.assert_servo_channel_value(left, 1000)
+        self.wait_servo_channel_in_range(right, 1100, 2000)
+        bus.command("motor-stop", 1, 0)
+        self.delay_sim_time(3, "the motor could turn again")
+        self.assert_servo_channel_value(left, 1000)
+        self.fly_home_land_and_disarm()
+        self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+        self.change_mode('MANUAL')
+
+        self.start_subtest("After a new arm command both motors work. The right one stops")
+        fly()
+        self.wait_servo_channel_value(left, 1200, comparator=operator.gt)
+        stop(2, "Right motor stopped")
+        self.wait_servo_channel_value(right, 1000, timeout=1)
+        self.wait_servo_channel_in_range(left, 1700, 1900, timeout=1)
+        roll_is(-4)
+        bus.command("motor-stop", 2, 0)
+        self.fly_home_land_and_disarm()
+        self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+        self.change_mode('MANUAL')
+
+        self.start_subtest("A pilot keeps the aircraft")
+        fly()
+        self.set_rc(3, 1700)
+        self.change_mode('FBWA')
+        line_out()
+        stop(1, "Left motor stopped, line released")
+        self.wait_servo_channel_value(left, 1000, timeout=1)
+        self.wait_servo_channel_value(right, 1600, comparator=operator.gt)
+        self.assert_mode('FBWA')
+        bus.command("motor-stop", 1, 0)
+        self.set_rc(3, 1000)
+        self.fly_home_land_and_disarm()
+        self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+        self.change_mode('MANUAL')
+
+    def VESCOpenThrottle(self):
+        '''full throttle for a short time before a pickup'''
+        mav = mavutil.mavlink
+        self.set_parameters({
+            "MAV3_OPTIONS": 32,         # the port of the companion computer
+            "TKOFF_THR_MAX": 90,
+            "THR_MAX": 70,
+            "SIM_WIND_SPD": 0,
+        })
+        self.reboot_sitl()
+        self.context_collect('STATUSTEXT')
+        companion = Companion(self)
+        companion.send(companion.link.mav.heartbeat_encode(
+            mav.MAV_TYPE_ONBOARD_CONTROLLER, mav.MAV_AUTOPILOT_INVALID, 0, 0, 0))
+
+        def ask(seconds, result):
+            companion.command(mav.MAV_CMD_USER_2, seconds, want=result)
+
+        def is_open(seconds, start):
+            '''the throttle is open for this time only'''
+            self.wait_servo_channel_value(3, 1900, timeout=0.5)
+            self.wait_servo_channel_value(3, 1750, timeout=seconds + 2, comparator=operator.lt)
+            time = self.get_sim_time_cached() - start
+            self.progress("RESULT open for %.1f s" % time)
+            if abs(time - seconds) > 0.4:
+                raise NotAchievedException("Open for %.1f s, want %.1f s" % (time, seconds))
+
+        self.start_subtest("Without the parameter, and on the ground")
+        self.wait_ready_to_arm()
+        ask(2, mav.MAV_RESULT_DENIED)       # the mode is not AUTO or GUIDED
+        self.takeoff(60, mode='TAKEOFF')
+        self.change_mode('GUIDED')
+        self.delay_sim_time(15, "steady flight")
+        ask(2, mav.MAV_RESULT_TEMPORARILY_REJECTED)
+        self.set_parameter("THR_OPEN_MAX", 4)
+
+        self.start_subtest("A companion computer in GUIDED")
+        start = self.get_sim_time()
+        ask(2, mav.MAV_RESULT_ACCEPTED)
+        ask(4, mav.MAV_RESULT_ACCEPTED)     # it does not get longer
+        is_open(2, start)
+        ask(2, mav.MAV_RESULT_TEMPORARILY_REJECTED)
+        self.delay_sim_time(9, "the pause")
+        start = self.get_sim_time()
+        ask(60, mav.MAV_RESULT_ACCEPTED)
+        is_open(4, start)
+        self.set_rc(3, 1500)
+        self.change_mode('FBWA')
+        self.run_cmd(mav.MAV_CMD_USER_2, p1=2, want_result=mav.MAV_RESULT_TEMPORARILY_REJECTED)
+        self.set_rc(3, 1000)
+        self.change_mode('GUIDED')
+
+        self.start_subtest("An item of a mission")
+        self.upload_simple_relhome_mission([
+            (mav.MAV_CMD_NAV_TAKEOFF, 0, 0, 50),
+            (mav.MAV_CMD_NAV_WAYPOINT, 800, 0, 60),
+            self.create_MISSION_ITEM_INT(mav.MAV_CMD_CONDITION_DISTANCE, p1=200),
+            self.create_MISSION_ITEM_INT(mav.MAV_CMD_USER_2, p1=1.5),
+            (mav.MAV_CMD_NAV_WAYPOINT, 1200, 0, 60),
+            (mav.MAV_CMD_NAV_RETURN_TO_LAUNCH, 0, 0, 0),
+        ])
+        item = self.download_using_mission_protocol(mav.MAV_MISSION_TYPE_MISSION)[4]
+        if item.command != mav.MAV_CMD_USER_2 or abs(item.param1 - 1.5) > 0.01:
+            raise NotAchievedException("The item changed: %s" % str(item))
+        self.delay_sim_time(16, "the pause")
+        self.set_current_waypoint(2)
+        self.context_clear_collection('STATUSTEXT')
+        self.change_mode('AUTO')
+        self.wait_text("Throttle open for 1.5 s", check_context=True, timeout=200)
+        is_open(1.5, self.get_sim_time_cached())
+        companion.close()
+        self.fly_home_land_and_disarm()
+        self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+
     def VESCWinch(self):
         '''a winch with a VESC motor controller'''
         bus = vesc_bus.Process()
@@ -18830,6 +19048,8 @@ return update, 200
             self.VESCBus,
             self.VESCPowerLoss,
             self.VESCGlideLanding,
+            self.VESCMotorStop,
+            self.VESCOpenThrottle,
             self.VESCWinch,
             self.BackupBattery,
             self.CompanionPort,
