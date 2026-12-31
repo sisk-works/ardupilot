@@ -18026,6 +18026,7 @@ return update, 200
             "MSTOP_BANK": 4,
             "MSTOP_SPD": 20,
             "MSTOP_RUD": 60,
+            "MSTOP_BANK_MAX": 20,
             "SIM_WIND_SPD": 0,
         })
 
@@ -18062,6 +18063,38 @@ return update, 200
         def roll_is(degrees):
             self.wait_roll(degrees, 1.5, timeout=4, absolute_value=False, minimum_duration=2)
 
+        def line(released):
+            '''the clutch is open and the motor of the winch has no current, or both hold the line'''
+            self.assert_servo_channel_value(clutch, 1900 if released else 1100)
+            winch = bus.status()['winch']
+            if winch is not None and winch['free'] != released:
+                raise NotAchievedException("Bad state of the winch: %s" % str(winch))
+            texts = [t.text for t in self.context_collection('STATUSTEXT') if "line released" in t.text]
+            if bool(texts) != released:
+                raise NotAchievedException("Bad message: %s" % str(texts))
+
+        def largest_bank(seconds):
+            '''demand and real bank angle in this time'''
+            demand = bank = 0
+            start = self.get_sim_time()
+            while self.get_sim_time_cached() - start < seconds:
+                m = self.mav.recv_match(type=['NAV_CONTROLLER_OUTPUT', 'ATTITUDE'], blocking=True, timeout=5)
+                if m is None:
+                    raise NotAchievedException("No attitude")
+                if m.get_type() == 'ATTITUDE':
+                    bank = max(bank, abs(math.degrees(m.roll)))
+                else:
+                    demand = max(demand, abs(m.nav_roll))
+            self.progress("RESULT largest bank: demand %.1f, real %.1f" % (demand, bank))
+            return demand, bank
+
+        def end_flight():
+            for motor in 1, 2:
+                bus.command("motor-stop", motor, 0)
+            self.fly_home_land_and_disarm()
+            self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+            self.change_mode('MANUAL')
+
         self.start_subtest("What is not a stop")
         fly()
         self.wait_servo_channel_in_range(flap, 1450, 1550)
@@ -18093,7 +18126,11 @@ return update, 200
         if not bus.status()['winch']['free']:
             raise NotAchievedException("The winch holds the line")
         self.assert_servo_channel_value(clutch, 1900)
-        self.delay_sim_time(10, "end of the first part")
+        self.delay_sim_time(8, "end of the first part")
+        # the return turns to home, with ROLL_LIMIT_DEG it would use 45 degrees
+        demand, bank = largest_bank(40)
+        if not 15 < demand < 20.1 or bank > 23:
+            raise NotAchievedException("Bad bank angle: demand %.1f, real %.1f" % (demand, bank))
         self.wait_distance_to_home(0, 200, timeout=120)
         self.assert_servo_channel_value(left, 1000)
         self.wait_servo_channel_in_range(right, 1100, 2000)
@@ -18125,11 +18162,59 @@ return update, 200
         self.wait_servo_channel_value(left, 1000, timeout=1)
         self.wait_servo_channel_value(right, 1600, comparator=operator.gt)
         self.assert_mode('FBWA')
-        bus.command("motor-stop", 1, 0)
         self.set_rc(3, 1000)
-        self.fly_home_land_and_disarm()
-        self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
-        self.change_mode('MANUAL')
+        end_flight()
+
+        self.start_subtest("A pack hangs on line that slipped through the clutch. The measured length is 0.2 m")
+        fly()
+        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_WINCH, p1=1, p2=6)
+        self.wait_statustext("Winch: hook is in", check_context=True, timeout=30)
+        line_out()
+        bus.command("winch-slip", 7.5)
+        bus.command("winch-catch", 104, 1104, 0.9)
+        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_WINCH, p1=1, p2=1, p3=-5.8)
+        self.assert_receive_message('WINCH_STATUS', timeout=15, condition="abs(WINCH_STATUS.line_length-0.2)<0.1")
+        self.delay_sim_time(2, "the winch to hold")
+        line(released=False)
+        stop(1, "Left motor stopped")
+        self.delay_sim_time(1, "the clutch")
+        line(released=True)
+        end_flight()
+
+        self.start_subtest("The pack is in its bay and carries the bus")
+        fly()
+        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_WINCH, p1=1, p2=6)
+        self.wait_statustext("Winch: pack 104 is in the bay", check_context=True, timeout=30)
+        stop(2, "Right motor stopped")
+        self.delay_sim_time(2, "a release that must not come")
+        line(released=False)
+        end_flight()
+
+        self.start_subtest("The same, but the winch is silent")
+        fly()
+        bus.command("winch-off")
+        self.wait_statustext("Winch: VESC (ID 10) is silent", check_context=True)
+        stop(1, "Left motor stopped")
+        self.delay_sim_time(1, "the clutch")
+        line(released=True)
+        end_flight()
+        bus.command("winch", 10, 1000)
+
+        self.start_subtest("A breach of the fence does not stop the return")
+        self.set_parameters({
+            "FENCE_TYPE": 1,            # largest height
+            "FENCE_ALT_MAX": 45,
+            "FENCE_ACTION": 6,          # GUIDED
+            "FENCE_OPTIONS": 1,         # no change of the mode in a breach
+        })
+        fly()
+        self.change_mode('LOITER')
+        self.do_fence_enable()
+        self.wait_mode('GUIDED')
+        stop(1, "Left motor stopped")
+        self.wait_mode('RTL', timeout=2)
+        self.do_fence_disable()
+        end_flight()
 
     def VESCOpenThrottle(self):
         '''full throttle for a short time before a pickup'''
@@ -18343,11 +18428,12 @@ return update, 200
         text("Winch: line out", timeout=120)
         text("Winch: holds, 10.0 m out", timeout=60)
 
-        self.start_subtest("The winch pulls a pack into its bay")
+        self.start_subtest("The winch pulls a pack into its bay, also when much line slipped through the clutch")
+        bus.command("winch-slip", 7.5)
         bus.command("winch-catch", 104, 1104, 0.9)
         winch(RETRACT)
         text("Winch: pack 104 is in the bay", timeout=60)
-        status(HEALTHY | FULL, -vesc_bus.Winch.PACK_LINE)
+        status(HEALTHY | FULL, 0)
         bad = [m.text for m in self.context_collection('STATUSTEXT') if "stalled" in m.text or "hook is in" in m.text]
         if bad:
             raise NotAchievedException("Wrong end of the movement: %s" % str(bad))

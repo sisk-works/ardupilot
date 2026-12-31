@@ -19,6 +19,7 @@ SITL waits for it. Commands come as lines on the standard input:
   winch ID STEPS            the motor controller of a winch has power, the line is in
   winch-snag METRES         the line does not come in more than this. "none" removes it
   winch-catch ID SERIAL SOC a pack hangs on the hook, 2 m of its line go on the reel
+  winch-slip METRES         more line is out, it slipped through the clutch: the tachometer does not see it
   winch-off
   backup VOLT               a power board on the next bus reports its battery with DroneCAN
   backup-off
@@ -187,6 +188,7 @@ class Winch(Motor):
         self.top_speed = 0.0
         self.snag = None
         self.catch = None
+        self.slip = 0.0         # line that is out and not in the tachometer
         self.free = False       # the last command was zero current
 
     def step(self):
@@ -196,12 +198,12 @@ class Winch(Motor):
             self.want = 0.0
         self.speed += min(max(self.want - self.speed, -0.005), 0.005)
         line = self.line + self.speed / 1000
-        stop = self.snag if self.snag is not None else 0.0 if self.catch is None else -self.PACK_LINE
+        stop = self.snag if self.snag is not None else -self.slip if self.catch is None else -self.slip - self.PACK_LINE
         force = self.limit * self.NEWTON_FOR_AMP
         if self.catch is not None and self.speed < 0 and force < self.WEIGHT:
             stop = self.line
         elif self.catch is not None and force < self.SEAT:
-            stop = max(stop, 0.1 - self.PACK_LINE)
+            stop = max(stop, 0.1 - self.slip - self.PACK_LINE)
         if self.speed < 0 and line < stop:
             line = max(stop, min(line, self.line))
             self.speed = 0.0
@@ -210,7 +212,7 @@ class Winch(Motor):
 
     def seated(self):
         '''ID, serial number and charge of the pack that is in the bay now'''
-        if self.catch is None or self.line > 0.05 - self.PACK_LINE:
+        if self.catch is None or self.line > 0.05 - self.slip - self.PACK_LINE:
             return None
         pack, self.catch = self.catch, None
         self.snag = self.line       # the latches hold it
@@ -399,6 +401,8 @@ class Bus:
         elif name == 'winch-catch':
             self.winch.snag = None
             self.winch.catch = (id, int(args[1]), float(args[2]))
+        elif name == 'winch-slip':
+            self.winch.slip = float(args[0])
         elif name == 'winch-off':
             self.winch = None
         elif name == 'backup':
