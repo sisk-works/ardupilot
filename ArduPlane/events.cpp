@@ -291,6 +291,13 @@ void Plane::handle_battery_failsafe(const char *type_str, const int8_t action)
                 already_landing = true;
             }
 #endif
+#if MODE_AUTOLAND_ENABLED && AP_VESCCAN_ENABLED
+            if (!already_landing && plane.have_position && mode_autoland.glide_wanted() &&
+                ((control_mode == &mode_autoland && mode_autoland.is_gliding()) ||
+                 set_mode(mode_autoland, ModeReason::BATTERY_FAILSAFE))) {
+                break;
+            }
+#endif
             if (!already_landing && plane.have_position) {
                 // never stop a landing if we were already committed
                 if (control_mode == &mode_auto && plane.mission.is_best_land_sequence(plane.current_loc)) {

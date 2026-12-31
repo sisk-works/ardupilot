@@ -1047,6 +1047,12 @@ public:
     // see if we should capture the direction
     void arm_check(void);
 
+#if AP_VESCCAN_ENABLED
+    // the bus of the motors has no power, and the mode can land without it
+    bool glide_wanted() const;
+    bool is_gliding() const { return glide.stage != GlideStage::NONE; }
+#endif
+
     // var_info for holding parameter information
     static const struct AP_Param::GroupInfo var_info[];
 
@@ -1055,6 +1061,11 @@ public:
     AP_Int16 landing_dir_off;
     AP_UInt8 options;
     AP_Int16 terrain_alt_min;
+#if AP_VESCCAN_ENABLED
+    AP_Float glide_ratio;
+    AP_Float glide_margin;
+    AP_Float glide_final;
+#endif
 
     // Bitfields of AUTOLAND_OPTIONS
     enum class AutoLandOption {
@@ -1079,6 +1090,63 @@ protected:
     Location land_start;
     AutoLandStage stage;
     void set_autoland_direction(const float heading);
+
+#if AP_VESCCAN_ENABLED
+private:
+    // mode_autoland_glide.cpp
+    enum class GlideStage : uint8_t {
+        NONE,       // the motors work
+        CIRCLE,     // to the circle that touches the final
+        SEARCH,     // no landing is reachable: towards the nearest one
+        TURN,       // into the wind
+        FINAL,      // NAV_LAND
+    };
+    struct Glide {
+        struct Path {
+            Location start;     // of the final
+            Location centre;    // of the circle
+            Location contact;   // first point on the circle
+            float straight;     // m, from here to the circle
+            float arc;          // deg, on the circle to the final
+            float need;         // m of height for all of it
+        };
+
+        GlideStage stage;
+        float ratio;            // the parameter at the start, not 0
+        bool outside;           // the landing point is not one of the mission
+        Location land;
+        float direction;        // deg, of the final
+        float length;           // m, of the final
+        int8_t side;            // 1: the circle is clockwise
+
+        Vector2f wind() const;
+        float speed() const;
+        float turn_radius() const;
+        float range_for_height(float course_deg) const;
+        float turn_height(float angle_deg) const;
+        float best_direction() const;
+        float height() const;
+        Path path(float final_length, int8_t clockwise) const;
+        void select_side();
+        void select_landing();
+    } glide;
+    // the full margin says if the landing is reachable. The path uses a half of it, and the other half makes the landing long
+    float glide_factor() const { return 1 + MAX(glide_margin.get(), 0) * 0.01f; }
+    float glide_path_factor() const { return 1 + MAX(glide_margin.get(), 0) * 0.005f; }
+    void glide_enter();
+    void glide_navigate();
+    void glide_power_is_back();
+    void glide_circle();
+    void glide_search();
+    void glide_turn();
+    float glide_longest_final(float longest, int8_t side) const;
+    float glide_room() const;
+    bool glide_has_circle(int8_t side) const;
+    void glide_select_path();
+    void glide_land_ahead();
+    void glide_land(const Location &from, const Location &to);
+    void glide_keep_point_ahead();
+#endif
 };
 #endif
 #if HAL_SOARING_ENABLED

@@ -55,6 +55,30 @@ const AP_Param::GroupInfo ModeAutoLand::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("CLIMB", 5, ModeAutoLand, terrain_alt_min, 0),
 
+#if AP_VESCCAN_ENABLED
+    // @Param: GLIDE
+    // @DisplayName: Glide ratio without thrust
+    // @Description: Metres over the ground for each metre of height, without wind, at AIRSPEED_CRUISE and without thrust. When the bus of the motors has no power, this mode and a battery failsafe with the action Land glide to a landing of the mission that is in this range. If there is none, the aircraft lands at a reachable place, into the wind when the height permits. A value that is too high makes the landing short. 0 switches this off
+    // @Range: 0 40
+    // @User: Standard
+    AP_GROUPINFO("GLIDE", 6, ModeAutoLand, glide_ratio, 0),
+
+    // @Param: GL_MRG
+    // @DisplayName: Glide height margin
+    // @Description: A landing without thrust is reachable when the height is larger than the necessary height by this part. The wind is a part of the necessary height
+    // @Units: %
+    // @Range: 0 100
+    // @User: Standard
+    AP_GROUPINFO("GL_MRG", 7, ModeAutoLand, glide_margin, 25),
+
+    // @Param: GL_FIN
+    // @DisplayName: Glide shortest final
+    // @Description: Shortest straight way to the landing point of a landing without thrust. The wings must be level before the flare
+    // @Units: m
+    // @Range: 50 1000
+    // @User: Standard
+    AP_GROUPINFO("GL_FIN", 8, ModeAutoLand, glide_final, 150),
+#endif
 
     AP_GROUPEND
 };
@@ -79,6 +103,14 @@ bool ModeAutoLand::_enter()
     if (quadplane.available()) {
         gcs().send_text(MAV_SEVERITY_WARNING, "autoland not available");
         return false;
+    }
+#endif
+
+#if AP_VESCCAN_ENABLED
+    glide.stage = GlideStage::NONE;
+    if (glide_wanted()) {
+        glide_enter();
+        return true;
     }
 #endif
 
@@ -201,6 +233,17 @@ void ModeAutoLand::update()
 {
     plane.calc_nav_roll();
 
+#if AP_VESCCAN_ENABLED
+    if (is_gliding() && glide.stage != GlideStage::FINAL) {
+        // the height for a steeper turn is not in the calculation. The circle needs some control
+        const int32_t limit_cd = glide.stage == GlideStage::CIRCLE ? 4000 : 3000;
+        plane.nav_roll_cd = constrain_int32(plane.nav_roll_cd, -limit_cd, limit_cd);
+        plane.calc_nav_pitch();
+        plane.calc_throttle();
+        return;
+    }
+#endif
+
     switch (stage) {
     case AutoLandStage::CLIMB:
         // Apply level roll limit in climb stage
@@ -228,6 +271,15 @@ void ModeAutoLand::update()
 
 void ModeAutoLand::navigate()
 {
+#if AP_VESCCAN_ENABLED
+    if (is_gliding()) {
+        glide_navigate();
+        if (plane.control_mode != this || (is_gliding() && glide.stage != GlideStage::FINAL)) {
+            return;
+        }
+    }
+#endif
+
     switch (stage) {
     case AutoLandStage::CLIMB:
         // Update loiter, although roll limit is applied the vehicle will still navigate (slowly)
@@ -265,6 +317,14 @@ void ModeAutoLand::navigate()
 
 void ModeAutoLand::update_target_altitude()
 {
+#if AP_VESCCAN_ENABLED
+    if (is_gliding() && !plane.landing.is_flaring()) {
+        // without thrust there is no slope. The flare starts with the demand for the height of the aircraft
+        plane.set_target_altitude_current();
+        return;
+    }
+#endif
+
     // Retain the loiter altitude target while waiting for the landing backend
     // to confirm that we are lined up. The NAV_LAND target is at ground level,
     // so using the normal waypoint target here would command a descent before
