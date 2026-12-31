@@ -1099,6 +1099,18 @@ private:
 
     // Plane.cpp
     void disarm_if_autoland_complete();
+
+#if AP_VESCCAN_ENABLED
+    // power_loss.cpp
+    struct {
+        bool dead;              // the bus has no power, for decisions. It changes late
+        bool motors_locked;     // no thrust until the aircraft flies with power, or a new arm command
+        uint32_t start_ms;
+    } power_loss;
+    void update_power_loss();
+    bool power_loss_in_flight();
+    void disarm_after_power_loss();
+#endif
     bool trigger_land_abort(const float climb_to_alt_m);
     void get_osd_attitude_rad(float &roll, float &pitch, float &yaw) override;
     float tecs_hgt_afe(void);

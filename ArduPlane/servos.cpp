@@ -74,9 +74,17 @@ void Plane::throttle_slew_limit()
    *       5 - Home location is not set
    *       OR
    *       6- Landing does not want to allow throttle
+   *       OR in all modes
+   *       7- The bus of the motors has no power, or had none and the aircraft is on the ground, see power_loss.cpp
 */
 bool Plane::suppress_throttle(void)
 {
+#if AP_VESCCAN_ENABLED
+    if (power_loss.motors_locked) {
+        return true;
+    }
+#endif
+
     if (control_mode == &mode_manual) {
         // Throttle is never suppressed in manual mode
         return false;
@@ -611,6 +619,9 @@ float Plane::apply_throttle_limits(float throttle_in)
  */
 void Plane::set_throttle(void)
 {
+#if AP_VESCCAN_ENABLED
+    update_power_loss();
+#endif
 
     // Update voltage scaling
     g2.fwd_batt_cmp.update();
@@ -628,7 +639,14 @@ void Plane::set_throttle(void)
     }
 
     if (suppress_throttle()) {
-        if (g.throttle_suppress_manual) {
+#if AP_VESCCAN_ENABLED
+        const bool locked = power_loss.motors_locked;
+#else
+        const bool locked = false;
+#endif
+        if (locked) {
+            SRV_Channels::set_output_scaled(SRV_Channel::k_throttle, 0.0);
+        } else if (g.throttle_suppress_manual) {
             // manual pass through of throttle while throttle is suppressed
             SRV_Channels::set_output_scaled(SRV_Channel::k_throttle, get_throttle_input(true));
 

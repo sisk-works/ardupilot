@@ -173,6 +173,10 @@ void Plane::update_is_flying_5Hz(void)
 
     crash_detection_update();
 
+#if AP_VESCCAN_ENABLED
+    disarm_after_power_loss();
+#endif
+
 #if HAL_LOGGING_ENABLED
     Log_Write_Status();
 #endif

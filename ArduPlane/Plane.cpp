@@ -679,6 +679,10 @@ void Plane::update_alt()
             TECS_controller.set_pitch_min(0.01f * get_takeoff_pitch_min_cd());
         }
 
+#if AP_VESCCAN_ENABLED
+        // without thrust the pitch holds the airspeed, and the height does not count before the flare
+        TECS_controller.set_propulsion_failed_flag(power_loss.motors_locked && !landing.is_flaring());
+#endif
         TECS_controller.update_pitch_throttle(tecs_target_alt_cm,
                                                  target_airspeed_cm,
                                                  flight_stage,

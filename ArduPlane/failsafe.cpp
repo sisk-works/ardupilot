@@ -71,6 +71,11 @@ void Plane::failsafe_check(void)
         if (!arming.is_armed_and_safety_off()) {
             throttle = 0;
         }
+#if AP_VESCCAN_ENABLED
+        if (power_loss.motors_locked) {
+            throttle = 0;
+        }
+#endif
         
         // setup secondary output channels that don't have
         // corresponding input channels
