@@ -591,6 +591,9 @@ public:
     /// is_nav_cmd - returns true if the command's id is a "navigation" command, false if "do" or "conditional" command
     static bool is_nav_cmd(const Mission_Command& cmd);
 
+    // true if the content of the command is a location
+    static bool stored_in_location(uint16_t id);
+
     // check if command is a takeoff type command.
     bool is_takeoff_type_cmd(uint16_t id) const;
 
@@ -834,8 +837,6 @@ private:
     static AP_Mission *_singleton;
 
     static StorageAccess _storage;
-
-    static bool stored_in_location(uint16_t id);
 
     // record of how many times a do-jump command has been run. The mission keeps one set of these
     // in _jump_tracking; look-aheads scan on a copy so the running mission is unaffected
