@@ -74,6 +74,10 @@ AP_BattMonitor::Failsafe AP_BattMonitor_VESC::update_failsafes()
     switch (alarm) {
     case AP_VESC_NO_ALARM:
         break;
+    case AP_VESC_ALARM_HOT:
+        // this comes minutes before the packs are weak
+        _mon.start_failsafe_action("hot", _params._failsafe_low_action);
+        break;
     case AP_VESC_ALARM_LOW_POWER:
         _mon.start_failsafe_action("weak", _params._failsafe_low_action);
         break;
