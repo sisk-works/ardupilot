@@ -18771,8 +18771,8 @@ return update, 200
         before = line()
         start()
         for n in 2, 3:
-            text("Pack 103: still in its bay, try %u comes" % n, timeout=6)
-        text("Pack 103: release failed", timeout=6)
+            text("Pack 103: still in its bay, try %u comes" % n, timeout=20)
+        text("Pack 103: release failed", timeout=20)
         text("No free bay: no line out, no pickup")
         text("No pickup: mission goes on at tag 100")
         self.wait_current_waypoint(after, timeout=5)
@@ -18784,7 +18784,6 @@ return update, 200
             raise NotAchievedException("The bay is not free")
 
         self.start_subtest("A release that is refused is also no pickup")
-        self.delay_sim_time(3, "the pack to carry the bus")
         bus.command("remove", 103)
         self.delay_sim_time(3, "the free bay")
         start(then=after)

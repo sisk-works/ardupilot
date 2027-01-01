@@ -92,14 +92,20 @@ class Pack:
         self.fault = False
         self.deaf = False
         self.stuck = False
+        self.latch_ms = None        # time on the bus after a latch that did not open
         self.mute = False
         self.amps = 0.0
 
     def step(self):
         '''one millisecond'''
         self.age_ms += 1
+        if self.latch_ms is not None and self.state == SHARING:
+            self.latch_ms += 1
+            if self.latch_ms >= 10000:
+                self.latch_ms = None
         if self.stuck and self.state == RELEASED and self.age_ms > 1500:
             self.state = FAULT      # its seat contacts are closed. It goes back to work
+            self.latch_ms = 0
         elif self.fault:
             self.state = FAULT
         elif self.state == FAULT:
@@ -112,7 +118,7 @@ class Pack:
 
     def on_release(self, data):
         '''the first frame takes it off the bus, the second one opens the latches'''
-        if data != RELEASE_KEY or self.deaf:
+        if data != RELEASE_KEY or self.deaf or self.latch_ms is not None:
             return
         self.state = {SHARING: LEAVE, LEAVE: RELEASED}.get(self.state, self.state)
         self.age_ms = 0
