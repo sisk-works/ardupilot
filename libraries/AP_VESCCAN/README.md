@@ -263,6 +263,10 @@ does this, for the throttle functions 73 (left) and 74 (right):
 | largest bank | `MSTOP_BANK_MAX`, until the disarm, in all modes with automatic throttle |
 | mode | RTL, but not in a landing. A breach of the fence does not refuse this RTL |
 
+The landing with one motor needs bit 2 of `LAND_OPTIONS`. The live motor stops at the start of the
+flare, and then the ailerons need another trim. Without the bit the old trim stays below
+`AIRSPEED_MIN`, and the aircraft touches the ground with one wing low.
+
 In a mode where a pilot has the throttle only the line and the outputs of the dead motor
 change. The state ends with the disarm.
 

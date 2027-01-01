@@ -223,7 +223,7 @@ LAND_FLARE_SEC,2.5          # s, EST
 LAND_PITCH_DEG,3            # deg, EST
 LAND_FLAP_PERCNT,100        # %, EST, 30 deg, flaps for the landing, also with a stopped motor
 LAND_DISARMDELAY,5          # s
-LAND_OPTIONS,4              # the ailerons hold the wings level from the touchdown to the stop. The skids are narrow
+LAND_OPTIONS,4              # the trim of the ailerons changes also in the flare, when the last motor stops. The wings are level from the touchdown to the stop, because the skids are narrow
 TECS_LAND_ARSPD,17          # m/s, 1.21 times the stall speed with two packs and flap 20 deg. AIRSPEED_MIN holds it at 18 until the last part of the final
 AUTOLAND_GLIDE,8            # EST, m over the ground for 1 m of height without thrust. Computed 11 without the drag of the propellers and flaps. Measure it
 AUTOLAND_GL_MRG,25          # %, EST, more height than necessary, or the landing is not reachable
