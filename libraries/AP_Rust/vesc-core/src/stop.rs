@@ -25,7 +25,7 @@ use vesc_can::motor::Motor;
 
 /// A, a stopped motor has less. The idle current of a 300 g motor without propeller is 1.2 A
 pub const STOPPED: f32 = 2.0;
-/// A, the live motor must have this. A 12 inch propeller then gives about 3 N, so a stop below it is no danger
+/// A, the live motor must have this. A propeller 12x12E then gives 2 to 3 N in flight, so a stop below it is no danger
 pub const AMPS: f32 = 5.0;
 /// A, the same when the other motor is as fast. Each good motor then has more than [`STOPPED`]
 pub const AMPS_FAST: f32 = 15.0;
@@ -134,11 +134,13 @@ mod tests {
     const LIMIT: f32 = 40.0;
     const BRAKE: f32 = 10.0;
 
-    /// Nm of a propeller 12x8 at the revolutions per second and the airspeed. Linear fit of the table of APC
+    /// Nm of a propeller 12x12E at the revolutions per second and the airspeed. Linear fits of the table of APC,
+    /// their largest error is 0.005 from 3000 to 10000 rpm
     fn propeller(n: f32, wind: f32) -> f32 {
-        let flat = 0.046 * n * n;
-        let falls = 0.090 * n * n - 0.098 * n * wind / 0.305;
-        1.225 * 0.305f32.powi(5) / core::f32::consts::TAU * flat.min(falls)
+        let advance = wind / 0.305;
+        let rises = 0.059 * n * n + 0.042 * n * advance;
+        let falls = 0.190 * n * n - 0.151 * n * advance;
+        1.225 * 0.305f32.powi(5) / core::f32::consts::TAU * rises.min(0.080 * n * n).min(falls)
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -507,7 +509,7 @@ mod tests {
 
     #[test]
     fn a_controller_that_starts_again_is_not_a_stop() {
-        for throttle in [0.0, 0.2, 0.3, 0.4, 0.45, 0.5] {
+        for throttle in [0.0, 0.2, 0.3, 0.35, 0.4, 0.45, 0.5] {
             for off in [0, 300] {
                 for stands in [false, true] {
                     for start in [0, 200] {
@@ -519,7 +521,7 @@ mod tests {
                             }
                             w.m[0].silent = false;
                             // with more throttle a controller that sends and does not work is a stop
-                            if throttle < 0.45 {
+                            if throttle < 0.35 {
                                 w.good(off, "it sends again");
                             }
                             w.m[0].fault = Fault::None;
