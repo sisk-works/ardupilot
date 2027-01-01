@@ -17895,12 +17895,14 @@ return update, 200
             "LAND_FLARE_ALT": 3,
             "LAND_FLARE_SEC": 2,
             "LAND_DISARMDELAY": 5,
+            "LAND_OPTIONS": 4,          # wings level after the touchdown
             "TECS_LAND_ARSPD": 14,
             "RNGFND1_TYPE": 100,
             "RNGFND1_MIN": 0.1,
             "RNGFND1_MAX": 40,
             "RNGFND_LANDING": 1,
             "SIM_SONAR_SCALE": 10,
+            "SIM_TERRAIN": 0,           # else the rangefinder has 1.6 m on the ground
             "SIM_WIND_DIR": 90,
         }, model="plane:plane-glide.json")    # the usual model glides only 3:1
         mav = mavutil.mavlink
@@ -17943,6 +17945,12 @@ return update, 200
                 raise NotAchievedException("Bad flare: %s, roll %.1f" % (text, roll))
             if heading is not None and abs((yaw - heading + 180) % 360 - 180) > 25:
                 raise NotAchievedException("Bad direction: %.0f, want %.0f" % (yaw, heading))
+            text = self.wait_text("Touchdown .*", regex=True, check_context=True, timeout=60)
+            self.progress("%s at %.2f m" % (text, self.get_altitude(relative=True)))
+            self.drain_mav()
+            demand = self.assert_receive_message('NAV_CONTROLLER_OUTPUT', timeout=5).nav_roll
+            if abs(demand) > 0.1:
+                raise NotAchievedException("Roll demand on the ground: %.1f" % demand)
             self.wait_disarmed(timeout=60)
             hits = [t.text for t in self.context_collection('STATUSTEXT') if "Hit ground" in t.text]
             self.progress("Ground contact: %s" % str(hits))
