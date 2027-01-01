@@ -392,8 +392,9 @@ float AP_Landing::type_slope_get_target_airspeed_ms(void)
 }
 
 /*
-  find the touchdown after the flare: no vertical speed in 3 checks, 0.3 s. A
-  rangefinder that sees the ground more than 1 m away says that this is a float
+  find the touchdown after the flare: no vertical speed in 3 checks, 0.3 s. The
+  height must agree, or this is a float or a level flight past the landing
+  point. Without a rangefinder the barometer can have an error of some metres
  */
 void AP_Landing::type_slope_check_touchdown(float height, float sink_rate, bool rangefinder_state_in_range)
 {
@@ -405,7 +406,7 @@ void AP_Landing::type_slope_check_touchdown(float height, float sink_rate, bool 
     if (ahrs.get_velocity_NED(velocity)) {
         sink_rate = velocity.z;
     }
-    if (fabsf(sink_rate) > 0.3f || (rangefinder_state_in_range && height > 1)) {
+    if (fabsf(sink_rate) > 0.3f || height > (rangefinder_state_in_range ? 0.5f : 10.0f)) {
         type_slope_touchdown_count = 0;
         return;
     }
