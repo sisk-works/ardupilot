@@ -267,7 +267,7 @@ bool AP_Mission::start_command_do_set_roi(const AP_Mission::Mission_Command &cmd
 bool AP_Mission::start_command_release_pack(const AP_Mission::Mission_Command& cmd)
 {
     AP_VESCCAN *vesccan = AP::vesccan();
-    return vesccan != nullptr && vesccan->release_pack(cmd.p1);
+    return vesccan != nullptr && vesccan->release_for_pickup(cmd.p1);
 }
 
 bool AP_Mission::start_command_do_winch(const AP_Mission::Mission_Command& cmd)
