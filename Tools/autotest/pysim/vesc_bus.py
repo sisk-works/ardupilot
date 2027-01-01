@@ -14,7 +14,8 @@ SITL waits for it. Commands come as lines on the standard input:
   volts VOLT                voltage of the bus
   cut 0|1                   the CAN cable between the autopilot and all nodes is cut
   motor ID                  a motor controller has power
-  motor-off ID
+  motor-off ID              it has no power: no current and no frames
+  motor-cut ID 0|1          its CAN wires are cut. It goes to the PWM, and the motor works
   motor-stop ID 0|1         the controller is off: no current, the air turns the propeller
   motor-speed ID 0|1        the controller reports the speed. 0: it reports zero
   motor-fault ID CODE
@@ -165,13 +166,20 @@ class Motor:
         self.real_duty = 0.0
         self.stopped = False
         self.has_speed = True
+        self.cut = False
+        self.cut_ms = 0
+        self.pwm = 0.0          # throttle on the PWM
         self.age_ms = 0
         self.commands = 0
 
     def step(self, volts, wind):
         '''one millisecond'''
         self.age_ms += 1
-        if self.age_ms > 500:
+        self.cut_ms = self.cut_ms + 1 if self.cut else 0
+        if self.cut_ms > 120:
+            # the script of the controller: 4 % with each pulse of 50 in 1 s
+            self.duty += min(max(self.pwm - self.duty, -0.002), 0.002)
+        elif self.age_ms > 500:
             self.duty = 0.0
         # V, the voltage that the motor makes
         emf = self.rpm / self.RPM_V
@@ -193,7 +201,9 @@ class Motor:
     def on_command(self, command, data):
         '''each command has one number'''
         value, = struct.unpack('>i', data[:4])
-        self.duty = 0.0 if command == SET_CURRENT else value / 1e5
+        self.pwm = 0.0 if command == SET_CURRENT else value / 1e5
+        if not self.cut:
+            self.duty = self.pwm
         self.age_ms = 0
         self.commands += 1
 
@@ -203,7 +213,7 @@ class Motor:
 
     def frames(self, ms, volts):
         '''frames of this millisecond'''
-        if ms % 20 == self.id % 20:
+        if ms % 20 == self.id % 20 and not self.cut:
             erpm = round(self.POLE_PAIRS * self.rpm) if self.has_speed else 0
             yield STATUS, struct.pack('>ihh', erpm, round(10 * self.current), round(1000 * self.real_duty))
             yield STATUS_4, struct.pack('>hhhh', 415, 523, round(10 * self.amps()), 0)
@@ -431,6 +441,8 @@ class Bus:
             self.cut = args[0] != '0'
         elif name == 'motor-stop':
             self.motors[id].stopped = args[1] != '0'
+        elif name == 'motor-cut':
+            self.motors[id].cut = args[1] != '0'
         elif name == 'motor-speed':
             self.motors[id].has_speed = args[1] != '0'
         elif name == 'motor':
