@@ -57,7 +57,7 @@ MSTOP_RUD,80                # %, computed, rudder for full throttle at MSTOP_SPD
 MSTOP_TIME,10               # s, computed, then the return flies the aircraft. With 5 s or less the falling line can touch the tail
 MSTOP_BANK_MAX,20           # deg, computed for the hot field: 1.45 times the stall speed of the turn or more, one motor climbs 2.4 m/s, radius 170 to 210 m
 
-# full throttle 0.5 s before a catch: MAV_CMD_USER_2 in the mission or from the companion computer
+# full throttle 0.75 s before a catch: MAV_CMD_USER_2 in the mission or from the companion computer
 THR_OPEN_MAX,3              # s, the usual time is 2.5 s. The packs give their peak power for 5 s at most
 
 # winch that picks up the packs. The aircraft does not arm before the three values with 0 are set
@@ -146,7 +146,7 @@ RNGFND_LANDING,1            # also for the flare
 # go-around from a pickup that the companion computer flies in GUIDED
 GUIDED_GA_TAG,100           # the mission needs JUMP_TAG 100 where the go-around starts. AUTO from the companion computer also starts there. Without the tag the aircraft returns
 GUIDED_GA_BELOW,25          # m, the checks start here. It must be less than the range of the rangefinder, 30 m on a dark surface
-GUIDED_GA_MIN,11            # m, height of the aircraft. The hook hangs 10 m below it. The approach is at 14.4 m
+GUIDED_GA_MIN,12            # m, height of the rangefinder. The beads of the hook hang 10.3 m below it. The approach is at 15 m
 GUIDED_GA_TIME,0.7          # s without a roll request, less than GUIDED_TIMEOUT
 FENCE_ACTION,1              # return. With 6 or 7 the aircraft stays in GUIDED
 
