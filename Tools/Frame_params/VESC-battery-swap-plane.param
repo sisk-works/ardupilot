@@ -158,23 +158,27 @@ GPS_AUTO_SWITCH,1           # use the better one
 ARSPD_TYPE,8                # DroneCAN, CAN 2
 ARSPD_USE,1                 # airspeed controls the throttle
 
-# control loops: half of the best gains of a model with a servo travel of +-25 deg for the full PWM range.
-# All of them are EST until a flight log agrees with the model
+# control loops. P, I and D are half of the best gains of a model with a servo travel of +-25 deg for the full PWM range.
+# The feed-forward, the values of the input shaping and the TECS values below come from the complete chain: rate, angle, height, speed
+# and course. Each loop has a gain margin of 6 dB or more and a phase margin of 45 deg or more, from 18 to 40 m/s true airspeed,
+# with one and two packs, and with a pack on the line. All of them are EST until a flight log agrees with the model
 SCHED_LOOP_RATE,200         # Hz
 INS_GYRO_FILTER,40          # Hz, lets more vibration through than the default. Set the notch filter for the propellers first
 RLL2SRV_TCONST,0.5          # s
+RLL2SRV_ACCEL,0             # no input shaping. It makes the roll 0.5 s later, and the phase margin of the course loop falls from 45 to 28 deg
 RLL_RATE_P,0.35
 RLL_RATE_I,1.6              # above the usual range. The pickups in the simulation have this value
 RLL_RATE_D,0.0076
-RLL_RATE_FF,0
+RLL_RATE_FF,0.1             # gain margin of the course loop 12 dB or more, and 9 dB with 0
 RLL_RATE_FLTD,20            # Hz
 RLL_RATE_FLTT,0             # Hz, no filter
 RLL_RATE_IMAX,0.7
 PTCH2SRV_TCONST,0.5         # s
+PTCH2SRV_ACCEL,0            # no input shaping. It makes the pitch angle 0.5 s later. With it the height loop has a phase margin of only 26 deg at 40 m/s
 PTCH_RATE_P,0.27
 PTCH_RATE_I,1.3             # above the usual range, as for roll
 PTCH_RATE_D,0.0085
-PTCH_RATE_FF,0
+PTCH_RATE_FF,0.35           # without it the integrator alone makes the pitch rate. With 0 and with input shaping the height oscillates in the cruise
 PTCH_RATE_FLTD,20           # Hz
 PTCH_RATE_FLTT,0            # Hz, no filter
 PTCH_RATE_IMAX,0.7
@@ -199,7 +203,8 @@ PTCH_LIM_MIN_DEG,-20        # deg
 TECS_CLMB_MAX,4             # m/s, EST
 TECS_SINK_MIN,1.7           # m/s, EST
 TECS_SINK_MAX,5             # m/s, EST
-TECS_PTCH_DAMP,0.7          # less height error in gusts: 0.51 m, and 0.64 m with 0.3, simulated with 5 m/s of wind
+TECS_PTCH_DAMP,0.6          # phase margin of 46 deg while the clutch of the line slips. 0.7 has 41 deg
+TECS_LAND_TCONST,3          # s, phase margin of the height loop 45 deg at the start of a landing. 2 s has 29 deg
 TKOFF_GND_PITCH,8           # deg, pitch of the launch cradle
 TKOFF_ROTATE_SPD,17.5       # m/s, speed at the end of the cradle. Before it the pitch loop must not wind up
 WP_RADIUS,60                # m, EST
@@ -207,6 +212,7 @@ WP_LOITER_RAD,200           # m, computed: MSTOP_BANK_MAX can hold this circle i
 
 # flaps for a pickup. They go down when the requested airspeed is FLAP_1_SPEED or less. A change of the mode
 # requests AIRSPEED_CRUISE again, so they go up after the pickup and in a go-around. They also go up when a motor stops
+FLAP_SLEWRATE,10            # %/s. From 20 deg they are up after 6 s. With 75 they are up after 1 s, when the line pulls most
 FLAP_1_SPEED,19             # m/s, more than the 18.3 m/s of the approach
 FLAP_1_PERCNT,67            # %, 20 deg. 100 % is 30 deg, the travel that the hinge permits. Set MIN and MAX of SERVO5 and SERVO6 for it
 
