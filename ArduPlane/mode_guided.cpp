@@ -79,6 +79,11 @@ const char *ModeGuided::check_low_approach()
     if (!lidar_low && plane.relative_altitude >= g2.guided_ga_below) {
         return nullptr;
     }
+#if AP_VESCCAN_ENABLED
+    if (!plane.pickup_bay_free()) {
+        return "no free bay";
+    }
+#endif
     const uint32_t now_ms = millis();
     const uint32_t age_ms = MIN(now_ms - entered_ms, now_ms - plane.guided_state.last_forced_rpy_ms.x);
     if (age_ms > g2.guided_ga_time * 1000) {

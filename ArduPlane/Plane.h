@@ -1115,6 +1115,11 @@ private:
     bool power_loss_in_flight();
     void disarm_after_power_loss();
 
+    // pickup_bay.cpp
+    bool pickup_bay_stuck;      // the last release did not work
+    bool pickup_bay_free() const;
+    void update_pickup_bay();
+
     // throttle_open.cpp
     struct {
         uint32_t start_ms;

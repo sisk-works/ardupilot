@@ -531,6 +531,9 @@ void Plane::update_control_mode(void)
 
 #if AP_VESCCAN_ENABLED
     g2.motor_stop.update();
+#if AP_RANGEFINDER_ENABLED
+    update_pickup_bay();
+#endif
 #endif
 
 #if MODE_AUTOLAND_ENABLED
