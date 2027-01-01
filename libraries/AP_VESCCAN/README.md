@@ -393,14 +393,16 @@ winch holds:
 
 - The length of the command. Message: `Winch: holds, 12.0 m out`.
 - The motor does not turn for 1 s: `Winch: stalled`. When the line comes in and less than
-  3 m are out it is the full reel: `Winch: hook is in`, and the length is 0 again.
+  3 m are out it is the full reel: `Winch: hook is in`, and the length is 0 again. A stall on the
+  way in with 3 m or more, also below 0, is not the end: the winch holds for 3 s and pulls again, until the next command
+  or the last length. The message comes one time.
 - A pack comes on the bus when the line comes in: `Winch: pack 104 is in the bay`. The
   driver knows it from the first frame of the pack, and pulls 1 s more. The length is then 0 again.
   A pack that was on board before does not count, also when it was silent and comes back. The
   driver keeps the serial numbers of all packs that it heard. A released pack goes off this list, and
   arming removes the packs that are not there. A pack in a bay that never sent a frame
   is not on the list.
-- The motor turned in `VESC_WN_LENGTH` + 6 m more than out.
+- The motor turned in `VESC_WN_LENGTH` + 10 m more than out.
 - The controller is silent for 0.5 s: `Winch: no signal, stopped`. The same when the main
   loop of the autopilot stops.
 

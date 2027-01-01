@@ -3,6 +3,8 @@
 //! - Nothing moves after a start before a command comes.
 //! - A movement ends at its length, when the motor does not turn, and when the
 //!   controller or the main loop is silent. Then the winch holds.
+//! - A stall on the way in, far from the reel, is not the end: the winch holds the
+//!   line for [`PACK_MS`] and then pulls again, until the next command or its length.
 //! - A free line has a motor without current: a load pulls it out.
 //! - The controller has the current limit, and it stops when no commands come
 //!   (its "timeout" setting).
@@ -42,7 +44,7 @@ const GAIN: f32 = 2.0;
 /// m/s, the slowest way to the end
 const SLOW: f32 = 0.2;
 /// m, a pack comes into the bay with at most this much of its own line on the reel
-pub const LOOP: f32 = 6.0;
+pub const LOOP: f32 = 10.0;
 /// m, a stall this near to zero is a full reel
 const NEAR: f32 = 3.0;
 /// m, a larger step of the length is a controller that started again
@@ -164,6 +166,8 @@ pub struct Winch {
     waits: Option<u32>,
     /// The pack that came: CAN ID, serial number, and when
     pack: Option<(u8, u32, u32)>,
+    /// This movement stalled before. The winch pulls again, and says it only one time
+    again: bool,
     end: Option<End>,
 }
 
@@ -331,7 +335,7 @@ impl Winch {
         let rate = if rate == 0.0 { setup.speed } else { rate.abs().min(setup.speed) };
         (self.state, self.target, self.rate) = (state, target, rate);
         (self.slow, self.waits, self.pack, self.end) = (None, None, None, None);
-        self.used = true;
+        (self.again, self.used) = (false, true);
         if state == State::Out {
             (self.docked, self.out) = (None, true);
         }
@@ -383,7 +387,12 @@ impl Winch {
         if let Some(since) = self.waits {
             if self.pack.is_some() || age(now, since) >= PACK_MS {
                 self.waits = None;
-                self.end = Some(self.at_the_end());
+                let end = self.at_the_end();
+                if end == End::Stalled {
+                    // a gust or a turn pulls more than the clutch holds. The pack must come in when it is over
+                    self.state = State::In;
+                }
+                self.end = (end != End::Stalled || !core::mem::replace(&mut self.again, true)).then_some(end);
             }
         }
         if self.length() > SLOW {
@@ -667,6 +676,30 @@ mod tests {
             w.run(100);
             (w.m.t_status, w.m.t_status5, w.m.erpm) = (Some(w.now), Some(w.now), 9000);
         }
+        assert_eq!(w.w.state(), State::Hold);
+    }
+
+    #[test]
+    fn a_pack_that_stops_the_winch_comes_in_later() {
+        let mut w = World::with_line(SETUP, 11.0);
+        w.stop = -4.0;
+        w.command(action::RATE, 0.0, -0.5);
+        // two stalls, one message
+        w.run(30_000 + 3 * (STALL_MS + PACK_MS));
+        assert_eq!(w.ends(), [End::Stalled]);
+        // the gust is over
+        w.stop = -9.6;
+        w.run(11_200 + PACK_MS);
+        assert!((w.w.length() + 9.6).abs() < 0.05, "{}", w.w.length());
+        w.w.on_pack(107, 33, w.now);
+        w.run(STALL_MS + PACK_MS);
+        assert_eq!((w.ends(), w.w.state()), (vec![End::Pack(107)], State::Hold));
+        // a command ends it
+        w.stop = -5.0;
+        w.command(action::RATE, 0.0, -0.5);
+        w.run(20_000);
+        assert_eq!(w.command(action::HOLD, 0.0, 0.0), Answer::Started);
+        w.run(3 * (STALL_MS + PACK_MS));
         assert_eq!(w.w.state(), State::Hold);
     }
 
