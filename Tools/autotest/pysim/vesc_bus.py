@@ -8,7 +8,8 @@ SITL waits for it. Commands come as lines on the standard input:
 
   pack ID SERIAL [SOC [TEMP]]  a pack goes into its dock and then carries the bus
   remove ID                 the pack is gone, without a word
-  set ID KEY VALUE          soc (0 to 1), max (A), fault (0 or 1), deaf (0 or 1), mute (1: it sends no voltage),
+  set ID KEY VALUE          soc (0 to 1), max (A), fault (0 or 1), deaf (0 or 1),
+                            stuck (1: its latches do not open), mute (1: it sends no voltage),
                             temp (C, the warmest cell: above 40 it is not ready, from 65 it is hot), board (C),
                             blind (1: no cell data, so it is not ready and hot)
   volts VOLT                voltage of the bus
@@ -90,13 +91,16 @@ class Pack:
         self.age_ms = 0
         self.fault = False
         self.deaf = False
+        self.stuck = False
         self.mute = False
         self.amps = 0.0
 
     def step(self):
         '''one millisecond'''
         self.age_ms += 1
-        if self.fault:
+        if self.stuck and self.state == RELEASED and self.age_ms > 1500:
+            self.state = FAULT      # its seat contacts are closed. It goes back to work
+        elif self.fault:
             self.state = FAULT
         elif self.state == FAULT:
             self.state = CHECK
@@ -111,6 +115,7 @@ class Pack:
         if data != RELEASE_KEY or self.deaf:
             return
         self.state = {SHARING: LEAVE, LEAVE: RELEASED}.get(self.state, self.state)
+        self.age_ms = 0
 
     def volts(self):
         '''voltage of the cells'''
@@ -433,7 +438,7 @@ class Bus:
             self.packs.pop(id)
         elif name == 'set' and args[1] in ('soc', 'max', 'temp', 'board'):
             setattr(self.packs[id], args[1], float(args[2]))
-        elif name == 'set' and args[1] in ('fault', 'deaf', 'mute', 'blind'):
+        elif name == 'set' and args[1] in ('fault', 'deaf', 'stuck', 'mute', 'blind'):
             setattr(self.packs[id], args[1], args[2] != '0')
         elif name == 'volts':
             self.volts = float(args[0])

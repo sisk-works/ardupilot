@@ -18699,6 +18699,99 @@ return update, 200
         if first['line'] < 1 or last['line'] != first['line'] or last['commands'] != first['commands']:
             raise NotAchievedException("The winch moved after a start: %s then %s" % (str(first), str(last)))
 
+    def VESCPickupBay(self):
+        '''the line goes out only when the released pack is gone'''
+        bus = vesc_bus.Process()
+        try:
+            self.fly_vesc_pickup_bay(bus)
+        finally:
+            bus.close()
+
+    def fly_vesc_pickup_bay(self, bus):
+        '''the test VESCPickupBay with a running simulation of the bus'''
+        mav = mavutil.mavlink
+        bus.command("winch", 10, 1000)
+        self.setup_vesc_bus(bus, {
+            "VESC_OPTIONS": 1,
+            "VESC_WN_ID": 10,
+            "VESC_WN_STEPS": 1000,
+            "VESC_WN_AMPS": 40,
+            "VESC_WN_HOLD": 60,
+            "VESC_WN_SPEED": 2,
+            "VESC_WN_LENGTH": 11,
+            "VESC_BUS_MIN": 35,
+            "GUIDED_GA_TAG": 100,
+        })
+        up, approach, after = 80, 4, 6
+        self.upload_simple_relhome_mission([
+            (mav.MAV_CMD_NAV_WAYPOINT, 300, 0, up),                                 # 1
+            self.create_MISSION_ITEM_INT(mav.MAV_CMD_USER_1, p1=0, p2=0x52AD),      # 2 release
+            self.create_MISSION_ITEM_INT(mav.MAV_CMD_DO_WINCH, p1=1, p2=2, p4=2),   # 3 line out
+            (mav.MAV_CMD_NAV_WAYPOINT, 3000, 0, up),                                # 4 approach
+            self.create_MISSION_ITEM_INT(mav.MAV_CMD_JUMP_TAG, p1=100),             # 5
+            (mav.MAV_CMD_NAV_LOITER_UNLIM, 300, 300, up),                           # 6
+        ])
+        self.wait_ready_to_arm()
+        self.takeoff(up, mode='TAKEOFF')
+
+        def start(then=approach):
+            self.context_clear_collection('STATUSTEXT')
+            self.change_mode('LOITER')
+            self.set_current_waypoint(1, check_afterwards=False)
+            self.change_mode('AUTO')
+            self.wait_current_waypoint(then, timeout=120)
+
+        def text(t, timeout=5):
+            self.wait_statustext(t, check_context=True, timeout=timeout)
+
+        def line():
+            return bus.status()['winch']['line']
+
+        self.start_subtest("The line waits for the fall of the pack")
+        bus.command("set", 102, "soc", 0.2)
+        start()
+        text("Pack 102: release started")
+        text("Winch: waits for a free bay")
+        text("Pack 102: released, remove it")
+        if line() > 0.01:
+            raise NotAchievedException("Line is out before the pack is gone")
+        bus.command("remove", 102)
+        text("Winch: bay is free, line out")
+        self.delay_sim_time(2, "the winch")
+        if line() < 2:
+            raise NotAchievedException("No line is out")
+        self.assert_current_waypoint(approach)
+        self.run_cmd(mav.MAV_CMD_DO_WINCH, p1=1, p2=6)
+        text("Winch: hook is in", timeout=30)
+
+        self.start_subtest("A pack that does not go: three tries, then the mission goes on without a pickup")
+        bus.command("pack", 103, 1103, 0.2)
+        bus.command("set", 103, "stuck", 1)
+        self.delay_sim_time(2, "the pack to carry the bus")
+        before = line()
+        start()
+        for n in 2, 3:
+            text("Pack 103: still in its bay, try %u comes" % n, timeout=6)
+        text("Pack 103: release failed", timeout=6)
+        text("No free bay: no line out, no pickup")
+        text("No pickup: mission goes on at tag 100")
+        self.wait_current_waypoint(after, timeout=5)
+        self.run_cmd(mav.MAV_CMD_DO_WINCH, p1=1, p2=2, p4=2, want_result=mav.MAV_RESULT_FAILED)
+        text("Winch refused: pack still in its bay")
+        if abs(line() - before) > 0.01:
+            raise NotAchievedException("The line moved")
+        if any(t.text.startswith("Winch: bay is free") for t in self.context_collection('STATUSTEXT')):
+            raise NotAchievedException("The bay is not free")
+
+        self.start_subtest("A release that is refused is also no pickup")
+        self.delay_sim_time(3, "the pack to carry the bus")
+        bus.command("remove", 103)
+        self.delay_sim_time(3, "the free bay")
+        start(then=after)
+        text("Pack 101: release refused, no other pack")
+        text("No pickup: mission goes on at tag 100")
+        self.fly_home_land_and_disarm()
+
     def BackupBattery(self):
         '''battery of the power board, with DroneCAN on the second CAN bus'''
         bus = vesc_bus.Process()
@@ -19392,6 +19485,7 @@ return update, 200
             self.VESCPackHeat,
             self.VESCOpenThrottle,
             self.VESCWinch,
+            self.VESCPickupBay,
             self.BackupBattery,
             self.CompanionPort,
             self.GuidedGoAround,
