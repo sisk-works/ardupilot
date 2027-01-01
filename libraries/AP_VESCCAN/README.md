@@ -198,8 +198,8 @@ does this, for the throttle functions 73 (left) and 74 (right):
 |---|---|
 | line of the winch | free, see below |
 | flaps | up, but not in a landing |
-| throttle | the dead motor gets zero. The live motor starts with the limit `MSTOP_THR`. The limit goes down when the ailerons or the rudder are near their end, and slowly up when they are not |
-| rudder | `MSTOP_RUD` % for full throttle at `MSTOP_SPD`, less for less throttle, more for less airspeed |
+| throttle | the dead motor gets zero. The live motor starts with the limit `MSTOP_THR`. The limit goes down with 200 % each second when the ailerons or the rudder are near their end, and up with 30 % each second when they are not |
+| rudder | `MSTOP_RUD` % for full throttle at `MSTOP_SPD`. It changes with (throttle)² and with (`MSTOP_SPD` / airspeed)² |
 | roll and pitch | for `MSTOP_TIME`: `MSTOP_BANK` to the live side, and the pitch holds `MSTOP_SPD` |
 | largest bank | `MSTOP_BANK_MAX`, until the disarm, in all modes with automatic throttle |
 | mode | RTL, but not in a landing. A breach of the fence does not refuse this RTL |
@@ -384,6 +384,13 @@ They need no VESC. `Tools/Frame_params/VESC-battery-swap-plane.param` has the va
   `FAILED`: the mission would go on with the approach, low and with the loop behind the
   aircraft. With `GUIDED_GA_TAG` 0 the mission goes on where it stopped. So it does for a
   change to AUTO from all other ports.
+- **Flaps for a pickup:** `FLAP_1_SPEED` 19 and `FLAP_1_PERCNT` set them from the airspeed that is
+  requested, not from the measured one. The companion computer asks for 18.0 or 18.3 m/s, and the
+  flaps go down with `FLAP_SLEWRATE`. They go up with each end of the approach: the change to AUTO, a
+  go-around, a failsafe, or a mode that a person selects, because each of them starts with
+  `AIRSPEED_CRUISE`. The stop of a motor also raises them. So the aircraft never flies slowly without
+  flaps because the winch has another state. `FLAP_1_SPEED` 0 switches this off. A mission that
+  flies the pickup itself uses `DO_CHANGE_SPEED`.
 - **Speed in GUIDED:** each change of the mode clears the speed. GUIDED starts with
   `AIRSPEED_CRUISE`, so the companion computer must ask for its speed each time, and again
   until the answer is `ACCEPTED`. ArduPlane also accepts the speed while it does not use the
