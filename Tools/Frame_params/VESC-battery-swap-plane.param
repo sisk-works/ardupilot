@@ -1,5 +1,6 @@
 #NOTE: Electric fixed wing with two VESC motor controllers, a winch, and battery packs that are swapped in flight
 # Autopilot Pixhawk 6C, firmware with libraries/AP_VESCCAN (see the README there). For ArduPlane.
+# The aircraft has 9.48 kg with two packs and 7.73 kg with one. "Hot field" is 1,500 m and 35 C.
 # EST = estimate. Measure or tune it on the aircraft. Not here: trims and directions of the servos, tuning,
 # position of the antennas, calibrations.
 
@@ -50,11 +51,11 @@ VESC_POLES,14               # magnet poles of the motor, for the speed
 
 # one motor stops: the autopilot lets the line go, raises the flaps, limits the live motor and returns
 MSTOP_BANK,4                # deg, to the side of the live motor
-MSTOP_SPD,19.4              # m/s equivalent airspeed, 22 m/s true at 1,500 m and 35 C
-MSTOP_THR,75                # %, first limit of the live motor
-MSTOP_RUD,75                # %, EST, rudder for full throttle at MSTOP_SPD: 24 N at 0.26 m
-MSTOP_TIME,10               # s, EST, then the return flies the aircraft
-MSTOP_BANK_MAX,20           # deg, computed for 1,500 m and 35 C: at 22 m/s the speed is 1.4 times the stall speed of the turn or more, and one motor still climbs
+MSTOP_SPD,18                # m/s equivalent airspeed, computed: 1.22 times the stall speed with two packs, 1.33 times with one. More speed costs height
+MSTOP_THR,75                # %, computed, first limit of the live motor
+MSTOP_RUD,80                # %, computed, rudder for full throttle at MSTOP_SPD. It changes with the square of the throttle
+MSTOP_TIME,10               # s, computed, then the return flies the aircraft. With 5 s or less the falling line can touch the tail
+MSTOP_BANK_MAX,20           # deg, computed for the hot field: 1.45 times the stall speed of the turn or more, one motor climbs 2.4 m/s, radius 170 to 210 m
 
 # full throttle 0.5 s before a catch: MAV_CMD_USER_2 in the mission or from the companion computer
 THR_OPEN_MAX,3              # s, the usual time is 2.5 s. The packs give their peak power for 5 s at most
@@ -65,7 +66,7 @@ VESC_WN_STEPS,0             # for 1 m of line: 3 x motor poles x gear ratio / ci
 VESC_WN_AMPS,0              # A, motor current for a little less than 40 N at the line. The clutch slips at 40 N
 VESC_WN_HOLD,0              # A, motor current for more than 40 N, so that the clutch slips and not the motor
 VESC_WN_SPEED,2.5           # m/s, needs 63 W at the line with 25 N
-VESC_WN_LENGTH,18           # m, line at the catch. The line that slips through the clutch is not in the measured length
+VESC_WN_LENGTH,11           # m, line at the catch. Let it out with the rate command of MAV_CMD_DO_WINCH, which stops here. The line that slips through the clutch is not in the measured length
 
 # battery packs, two bays. No parameter has the ID of a pack
 BATT_MONITOR,33             # battery 1 is the total of all packs, it has the failsafes
@@ -81,7 +82,7 @@ BATT_LOW_TIMER,10           # s, a load step makes a short dip to 36.9 V
 BATT_FS_LOW_ACT,1           # return and land: low charge, low power, all packs hot, a pack lost, a pack with a fault, a cut CAN cable
 BATT_FS_CRT_ACT,2           # land: critical charge, or no pack carries the bus. Without power it glides, see AUTOLAND_GLIDE
 VESC_PACKS,2                # two packs must carry the bus before takeoff, then one can fail
-VESC_PWR_LOW,700            # W, EST, more than the 490 W of the cruise and less than the 1,000 W of one pack, so a swap is no failsafe
+VESC_PWR_LOW,700            # W, EST, more than the 494 W of level flight at a pickup and less than the 1,000 W of one pack, so a swap is no failsafe
 VESC_OPTIONS,1              # permits a pack release in flight. It is still refused when no other pack carries the bus
 
 # voltage of the bus from a divider at pin 4 of POWER1. It tells a dead bus from a cut CAN cable. No failsafe
@@ -143,8 +144,8 @@ RNGFND_LANDING,1            # also for the flare
 
 # go-around from a pickup that the companion computer flies in GUIDED
 GUIDED_GA_TAG,100           # the mission needs JUMP_TAG 100 where the go-around starts. AUTO from the companion computer also starts there. Without the tag the aircraft returns
-GUIDED_GA_BELOW,25          # m, the checks start here. It must be less than the range of the rangefinder
-GUIDED_GA_MIN,8             # m, the approach is at 12 m
+GUIDED_GA_BELOW,25          # m, the checks start here. It must be less than the range of the rangefinder, 30 m on a dark surface
+GUIDED_GA_MIN,11            # m, height of the aircraft. The hook hangs 10 m below it. The aircraft is at 15.4 m at the catch
 GUIDED_GA_TIME,0.7          # s without a roll request, less than GUIDED_TIMEOUT
 FENCE_ACTION,1              # return. With 6 or 7 the aircraft stays in GUIDED
 
@@ -184,11 +185,12 @@ YAW2SRV_IMAX,3000
 KFF_RDDRMIX,0.5
 SCALING_SPEED,15            # m/s, the gains are for this speed
 
-# speeds. All of them are equivalent airspeed: at 1,500 m and 35 C the true airspeed is 1.16 times higher
-AIRSPEED_STALL,15.1         # m/s, computed, two packs and no flap. One pack and flap 20 deg: 13
-AIRSPEED_MIN,17             # m/s, EST, below the 18 m/s of a pickup, which has 21 m/s true in the heat
-AIRSPEED_CRUISE,22          # m/s, 25 m/s true in the heat, near the best glide
-AIRSPEED_MAX,34             # m/s, 40 m/s true in the heat
+# speeds. All of them are equivalent airspeed: in the hot field the true airspeed is 1.16 times higher.
+# The approach to a pickup has 18.3 m/s with bay 2 empty and 18.0 m/s with bay 1 empty
+AIRSPEED_STALL,14.7         # m/s, computed for the hot field, two packs and no flap. With flap 20 deg 14.0, one pack 13.5 and 12.8
+AIRSPEED_MIN,18             # m/s, whole numbers only. 1.22 times the stall speed with two packs and no flap. A request of 18.0 m/s is accepted, a lower one is refused
+AIRSPEED_CRUISE,22          # m/s, 25.5 m/s true in the hot field. The best range is at 20.6 m/s
+AIRSPEED_MAX,34             # m/s, 40 m/s true in the hot field
 TRIM_THROTTLE,60            # %, EST
 THR_SLEWRATE,100            # %/s
 ROLL_LIMIT_DEG,45           # deg
@@ -197,16 +199,24 @@ PTCH_LIM_MIN_DEG,-20        # deg
 TECS_CLMB_MAX,4             # m/s, EST
 TECS_SINK_MIN,1.7           # m/s, EST
 TECS_SINK_MAX,5             # m/s, EST
+TECS_PTCH_DAMP,0.7          # less height error in gusts: 0.51 m, and 0.64 m with 0.3, simulated with 5 m/s of wind
+TKOFF_GND_PITCH,8           # deg, pitch of the launch cradle
+TKOFF_ROTATE_SPD,17.5       # m/s, speed at the end of the cradle. Before it the pitch loop must not wind up
 WP_RADIUS,60                # m, EST
-WP_LOITER_RAD,90            # m, EST
+WP_LOITER_RAD,200           # m, computed: MSTOP_BANK_MAX can hold this circle in a wind of 4 m/s. For 8 m/s it needs 260. RTL_RADIUS 0 uses it too
+
+# flaps for a pickup. They go down when the requested airspeed is FLAP_1_SPEED or less. A change of the mode
+# requests AIRSPEED_CRUISE again, so they go up after the pickup and in a go-around. They also go up when a motor stops
+FLAP_1_SPEED,19             # m/s, more than the 18.3 m/s of the approach
+FLAP_1_PERCNT,50            # %, 20 deg. EST: 100 % is 40 deg. Set MIN and MAX of SERVO5 and SERVO6 for this travel
 
 # landing, also without power of the motors
 LAND_FLARE_ALT,3            # m, EST
 LAND_FLARE_SEC,2.5          # s, EST
 LAND_PITCH_DEG,3            # deg, EST
-LAND_FLAP_PERCNT,100        # %, EST, flaps only for the landing. A stopped motor is worse with flaps
+LAND_FLAP_PERCNT,100        # %, EST, flaps for the landing, also with a stopped motor
 LAND_DISARMDELAY,5          # s
-TECS_LAND_ARSPD,17          # m/s, EST
+TECS_LAND_ARSPD,17          # m/s, 1.21 times the stall speed with two packs and flap 20 deg. AIRSPEED_MIN holds it at 18 until the last part of the final
 AUTOLAND_GLIDE,8            # EST, m over the ground for 1 m of height without thrust. Computed 11 without the drag of the propellers and flaps. Measure it
 AUTOLAND_GL_MRG,25          # %, EST, more height than necessary, or the landing is not reachable
 AUTOLAND_GL_FIN,200         # m, EST, shortest final. It starts at 25 m or higher
