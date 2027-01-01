@@ -83,6 +83,7 @@ BATT_FS_LOW_ACT,1           # return and land: low charge, low power, all packs 
 BATT_FS_CRT_ACT,2           # land: critical charge, or no pack carries the bus. Without power it glides, see AUTOLAND_GLIDE
 VESC_PACKS,2                # two packs must carry the bus before takeoff, then one can fail
 VESC_PWR_LOW,700            # W, EST, more than the 494 W of level flight at a pickup and less than the 1,000 W of one pack, so a swap is no failsafe
+VESC_PWR_FULL,1800          # W, EST, full throttle in a pickup. A pack is released only when the other one can give this: one pack gives 2,000 W at its peak and 1,000 W without it
 VESC_OPTIONS,1              # permits a pack release in flight. It is still refused when no other pack carries the bus
 
 # voltage of the bus from a divider at pin 4 of POWER1. It tells a dead bus from a cut CAN cable. No failsafe
