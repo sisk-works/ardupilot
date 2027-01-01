@@ -22,7 +22,7 @@ public:
     // so should only be used when only one source of scaling is needed
     void set_ff_scale(float _ff_scale) { ff_scale = _ff_scale; }
 
-    // let the integrator work also when the airspeed is too low for flight, for the roll-out after a landing
+    // let the integrator work also when the airspeed is too low for flight, for the end of a landing
     void set_underspeed_I(bool enable) { underspeed_I = enable; }
 
     // Reset I term

@@ -62,7 +62,7 @@ public:
     enum OptionsMask {
         ON_LANDING_FLARE_USE_THR_MIN                   = (1<<0),   // If set then set trottle to thr_min instead of zero on final flare
         ON_LANDING_USE_ARSPD_MAX                       = (1<<1),   // If set then allow landing throttle constraint to be increased from trim airspeed to max airspeed (AIRSPEED_MAX)
-        ON_LANDING_LEVEL_ROLL_OUT                      = (1<<2),   // If set then hold the wings level from the touchdown to the stop
+        ON_LANDING_LEVEL_ROLL_OUT                      = (1<<2),   // If set then use the roll integrator from the flare, and hold the wings level from the touchdown to the stop
     };
 
     void convert_parameters(void);
@@ -85,6 +85,7 @@ public:
     bool is_ground_steering_allowed(void) const;
     bool is_throttle_suppressed(void) const;
     bool is_flying_forward(void) const;
+    bool use_roll_I_from_flare(void) const; // the roll integrator has to work also below AIRSPEED_MIN
     bool is_level_roll_out(void) const; // on the ground after a landing, and the ailerons have to hold the wings level
     bool use_thr_min_during_flare(void) const; //defaults to false, but _options bit zero enables it.
     bool allow_max_airspeed_on_land(void) const; //defaults to false, but _options bit one enables it.
