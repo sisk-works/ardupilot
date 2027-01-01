@@ -17,7 +17,7 @@
 static constexpr float CONTROL_USED = 0.9;
 // % of the throttle for each second
 static constexpr float LESS = 200;
-static constexpr float MORE = 10;
+static constexpr float MORE = 30;
 static constexpr float LEAST = 25;
 
 const AP_Param::GroupInfo MotorStop::var_info[] = {
@@ -47,7 +47,7 @@ const AP_Param::GroupInfo MotorStop::var_info[] = {
 
     // @Param: RUD
     // @DisplayName: Motor stop rudder
-    // @Description: Rudder against the yaw of the live motor, for full throttle at MSTOP_SPD. The value changes with the throttle and the airspeed. 0 leaves the rudder to the yaw controller
+    // @Description: Rudder against the yaw of the live motor, for full throttle at MSTOP_SPD. The value changes with the square of the throttle, as the thrust nearly does, and with 1 / the square of the airspeed. 0 leaves the rudder to the yaw controller
     // @Units: %
     // @Range: 0 100
     // @User: Standard
@@ -198,7 +198,8 @@ void MotorStop::add_rudder() const
     const float scale = constrain_float(sq(target / MAX(airspeed, 1)), 0, 4);
     // the output of the last loop has all limits, k_throttle has not at this place
     const float throttle_out = SRV_Channels::get_output_scaled(live > 0 ? SRV_Channel::k_throttleRight : SRV_Channel::k_throttleLeft);
-    const float part = rudder * 0.01f * throttle_out * 0.01f * scale;
+    // the thrust grows nearly with the square of the duty cycle
+    const float part = rudder * 0.01f * sq(throttle_out * 0.01f) * scale;
     // the live motor at the right side turns the nose to the left
     const float value = SRV_Channels::get_output_scaled(SRV_Channel::k_rudder) + live * part * SERVO_MAX;
     SRV_Channels::set_output_scaled(SRV_Channel::k_rudder, constrain_float(value, -SERVO_MAX, SERVO_MAX));
