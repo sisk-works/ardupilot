@@ -23,10 +23,16 @@ struct Pack {
     hot: bool,
     /// The latch does not open
     stuck: bool,
-    /// ms, it ignores a release
-    deaf: u32,
-    /// ms since the release
+    /// ms since the first and since the second frame of a release
+    first: Option<u32>,
+    second: Option<u32>,
+    /// ms since the latch started, since a release that failed, and since a new start of the processor
     open: u32,
+    failed: Option<u32>,
+    boot: Option<u32>,
+    /// Starts of the latch, and ms from the last fault to the last one
+    tries: u32,
+    gap: u32,
 }
 
 impl Pack {
@@ -43,8 +49,77 @@ impl Pack {
             ready: true,
             hot: false,
             stuck: false,
-            deaf: 0,
+            first: None,
+            second: None,
             open: 0,
+            failed: None,
+            boot: None,
+            tries: 0,
+            gap: 0,
+        }
+    }
+
+    /// Time from a new start of the processor to the bus, ms. The firmware needs 800 to 1400
+    const BOOT: u32 = 1400;
+
+    fn restart(&mut self) {
+        (self.first, self.second, self.failed, self.boot, self.leaving) = (None, None, None, Some(0), false);
+        self.state = PackState::Check;
+    }
+
+    /// One ms with the times of the firmware
+    fn step(&mut self) {
+        for t in [&mut self.first, &mut self.second, &mut self.failed, &mut self.boot].into_iter().flatten() {
+            *t += 1;
+        }
+        let waits = self.state != PackState::Released;
+        if self.first.is_some_and(|t| t > 1000) && waits {
+            // no second frame, or the latch did not start: it forgets the release
+            (self.first, self.second, self.leaving) = (None, None, false);
+            if self.state == PackState::Leave {
+                self.state = PackState::Sharing;
+            }
+        }
+        if let Some(t) = self.boot {
+            (self.state, self.boot) = if t < Self::BOOT { (PackState::Check, self.boot) } else { (PackState::Sharing, None) };
+        }
+        if let Some(t) = self.failed {
+            self.state = match t {
+                0..=19 => PackState::Fault,
+                20..=949 => PackState::Check,
+                950..=1049 => PackState::Precharge,
+                _ => PackState::Sharing,
+            };
+            if self.state == PackState::Sharing {
+                self.failed = None;
+            }
+        }
+        if self.leaving && self.first.is_some() && self.state == PackState::Sharing {
+            self.state = PackState::Leave;
+        }
+        // the shaft is at the lock 900 ms after the fault
+        let ready = self.state == PackState::Leave || self.failed.is_some_and(|t| t >= 900);
+        if self.second.is_some() && waits && ready {
+            self.gap = self.failed.unwrap_or(0);
+            (self.state, self.open, self.failed, self.tries) = (PackState::Released, 0, None, self.tries + 1);
+        }
+        if self.stuck && self.state == PackState::Released && self.first.is_some() {
+            self.open += 1;
+            if self.open >= 1500 {
+                (self.first, self.second, self.leaving, self.failed) = (None, None, false, Some(0));
+                self.state = PackState::Fault;
+            }
+        }
+    }
+
+    /// A release frame. The second one comes 20 ms to 1 s after the first, and only when the pack is off the bus
+    fn release(&mut self) {
+        if self.state != PackState::Sharing && self.first.is_some_and(|t| (20..=1000).contains(&t)) {
+            self.second = Some(0);
+        }
+        // the link forgets the old release up to 10 ms after the fault
+        if self.failed.is_none_or(|t| t >= 10) {
+            (self.first, self.leaving) = (Some(0), true);
         }
     }
 
@@ -128,21 +203,7 @@ impl World {
         for _ in 0..ms {
             self.now = self.now.wrapping_add(1);
             let now = self.now;
-            self.packs.iter_mut().for_each(|p| p.deaf = p.deaf.saturating_sub(1));
-            for p in self.packs.iter_mut().filter(|p| p.stuck && p.leaving) {
-                // the times of the firmware
-                p.open += if p.state == PackState::Leave { 0 } else { 1 };
-                p.state = match p.open {
-                    0..=1499 => p.state,
-                    1500..=1519 => PackState::Fault,
-                    1520..=2079 => PackState::Check,
-                    _ => {
-                        (p.open, p.leaving, p.deaf) = (0, false, 10_000);
-                        PackState::Sharing
-                    }
-                };
-                p.leaving &= p.open < 1500 || p.state != PackState::Sharing;
-            }
+            self.packs.iter_mut().for_each(Pack::step);
             let amps = self.throttle.powi(2) * 24.0;
             if self.balance {
                 let motors = [1, 2].iter().filter(|id| !self.stopped.contains(id)).count() as f32;
@@ -209,12 +270,7 @@ impl World {
     /// The packs and the motor controllers answer to frames of the autopilot.
     fn answer(&mut self, f: &Frame) {
         if f.cmd() == Some(cmd::PACK_RELEASE) {
-            let p = self.packs.iter_mut().find(|p| p.id == f.id()).unwrap();
-            if p.deaf > 0 {
-                return;
-            }
-            p.state = if p.state == PackState::Sharing { PackState::Leave } else { PackState::Released };
-            p.leaving = true;
+            self.packs.iter_mut().find(|p| p.id == f.id()).unwrap().release();
         } else if let (3, Some(r)) = (f.id(), &mut self.reel) {
             match f.cmd() {
                 Some(cmd::SET_RPM) => r.speed = f.reader().i32().unwrap() as f32 / 10_000.0,
@@ -706,7 +762,8 @@ fn a_stuck_pack_gets_three_tries_and_then_no_pickup() {
     w.packs[0].stuck = true;
     assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
     assert_eq!(w.bus.winch_command(winch::action::RATE, 0.0, 1.0, w.now), winch::Answer::Waits);
-    w.run(40_000);
+    // tries at 0, 2.4 and 4.8 s, and the last fault 1.5 s later
+    w.run(6600);
     let events = w.take();
     let count = |what| events.iter().filter(|e| e.0 == what).count();
     assert_eq!((count(What::Released), count(What::WinchOut), count(What::NoPickup)), (3, 0, 1));
@@ -715,7 +772,9 @@ fn a_stuck_pack_gets_three_tries_and_then_no_pickup() {
     assert_eq!((w.bus.bay(), w.bus.winch().0.state()), (Bay::Stuck, winch::State::Off));
     assert_eq!(w.bus.winch_command(winch::action::RATE, 0.0, 1.0, w.now), winch::Answer::NoBay);
     assert_eq!(w.bus.winch_command(winch::action::RETRACT, 0.0, 0.0, w.now), winch::Answer::Started);
-    assert_eq!(w.alarms, []);
+    assert_eq!((w.packs[0].tries, w.packs[0].gap), (3, 900));
+    w.run(40_000);
+    assert!(!w.take().iter().any(|e| matches!(e.0, What::Released | What::ReleaseFailed | What::NoPickup)) && w.alarms.is_empty());
     // the pack carries the bus again. A person lets it go later
     assert_eq!(w.bus.packs().total(w.now).sharing, 2);
     w.packs[0].stuck = false;
@@ -732,14 +791,73 @@ fn the_second_try_works() {
     let mut w = with_winch();
     w.packs[0].stuck = true;
     assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
-    w.run(3000);
+    w.run(1800);
     w.packs[0].stuck = false;
-    w.run(10_300);
-    assert_eq!(w.packs[0].state, PackState::Released);
+    w.run(900);
+    assert_eq!((w.packs[0].state, w.packs[0].tries, w.packs[0].gap), (PackState::Released, 2, 900));
     w.packs.remove(0);
     w.run(1500);
     assert_eq!(w.bus.bay(), Bay::Free);
     assert!(!w.take().iter().any(|e| e.0 == What::NoPickup));
+}
+
+/// The processor of the pack starts again while the latches open. It forgets the release, and the pack stays in its bay
+#[test]
+fn a_pack_that_starts_again_in_a_release_gets_a_new_one() {
+    for ms in (200..1500).step_by(130) {
+        let mut w = with_winch();
+        w.packs[0].stuck = true;
+        assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
+        assert_eq!(w.bus.winch_command(winch::action::RATE, 0.0, 1.0, w.now), winch::Answer::Waits);
+        w.run(ms);
+        assert_eq!(w.packs[0].state, PackState::Released);
+        w.packs[0].restart();
+        w.packs[0].stuck = false;
+        w.run(1900);
+        assert_eq!((w.packs[0].state, w.packs[0].tries, w.bus.bay()), (PackState::Released, 2, Bay::Waits), "{ms} ms");
+        let failed: Vec<_> = w.take().into_iter().filter(|e| e.0 == What::ReleaseFailed).collect();
+        assert_eq!(failed, [(What::ReleaseFailed, 104, 2)]);
+        w.packs.remove(0);
+        w.run(1500);
+        assert_eq!((w.bus.bay(), w.bus.winch().0.state()), (Bay::Free, winch::State::Out));
+    }
+}
+
+/// The pack is off the bus when the next try comes. The other pack must have the power for full throttle also then
+#[test]
+fn the_next_try_waits_for_the_power_of_the_other_pack() {
+    for weak_ms in [1500, 3000, 60_000] {
+        let mut w = with_winch();
+        w.limits.full = 2000.0;
+        w.packs[0].stuck = true;
+        w.run(100);
+        assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
+        w.run(1000);
+        // 30 A at 56 V
+        w.packs[1].max = 30.0;
+        w.run(weak_ms);
+        assert_eq!(w.packs[0].tries, 1);
+        w.packs[1].max = 89.0;
+        w.run(400);
+        if weak_ms < 4000 {
+            assert_eq!((w.packs[0].tries, w.bus.bay()), (2, Bay::Waits), "{weak_ms} ms");
+        } else {
+            assert_eq!((w.packs[0].tries, w.packs[0].state, w.bus.bay()), (1, PackState::Sharing, Bay::Stuck));
+            assert_eq!(w.take().iter().filter(|e| e.0 == What::NoPickup).count(), 1);
+        }
+    }
+}
+
+/// No other pack carries the bus: no more tries
+#[test]
+fn the_last_pack_is_not_released_in_the_next_try() {
+    let mut w = with_winch();
+    w.packs[0].stuck = true;
+    assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
+    w.run(1000);
+    w.packs.remove(1);
+    w.run(8000);
+    assert_eq!((w.packs[0].tries, w.packs[0].state, w.bus.bay()), (1, PackState::Sharing, Bay::Stuck));
 }
 
 #[test]

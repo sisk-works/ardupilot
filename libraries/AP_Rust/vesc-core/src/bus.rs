@@ -364,17 +364,17 @@ impl Bus {
         if end == Some(true) {
             self.events.push(Event { what: What::Released, id, ..Event::default() });
         }
-        let (id, heard, seen) = self.packs.find(self.bay.serial(), now).map_or((id, None, None), |(id, heard, seen)| (id, Some(heard), seen));
-        let todo = self.bay.tick(end, seen, heard, armed, now);
+        let (id, heard, state) = self.packs.find(self.bay.serial(), now).map_or((id, None, None), |(id, heard, state)| (id, Some(heard), state));
+        let todo = self.bay.tick(end, state, heard, armed, now);
         if matches!(todo, Do::Tell | Do::GiveUp) {
             self.events.push(Event { what: What::ReleaseFailed, id, n: self.bay.next_try(), value: 0 });
         }
         if todo == Do::GiveUp && armed {
             self.events.push(Event { what: What::NoPickup, id, ..Event::default() });
         }
-        if todo == Do::Again && self.start_release(id, true, now).0 != Answer::Started {
-            self.bay.refused();
-            self.events.push(Event { what: What::NoPickup, id, ..Event::default() });
+        if todo == Do::Again {
+            // a release that is not permitted now waits
+            let _ = self.start_release(id, true, now);
         }
         if self.bay.bay() == Bay::Stuck || !armed || self.stop.stopped().is_some() {
             self.line = None;
@@ -610,7 +610,8 @@ impl Bus {
         }
         // the load of now says nothing about the load of a pickup, which needs full throttle
         let weak = self.full > 0.0 && others.power(self.volts).is_some_and(|p| p < self.full);
-        if carries && (weak || others.i_max < self.packs.total(now).i_bus) {
+        // the next try comes before the pack is back on the bus, and the rule is the same
+        if (carries || again) && (weak || others.i_max < self.packs.total(now).i_bus) {
             return (Answer::TooWeak, id);
         }
         self.first = self.releaser.request(table, id, now);
