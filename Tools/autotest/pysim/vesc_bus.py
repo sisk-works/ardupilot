@@ -143,7 +143,7 @@ class Pack:
 
 
 class Motor:
-    '''a motor controller with a motor of 250 rpm for each volt and a propeller 12x8. The model is the one of the
+    '''a motor controller with a motor of 250 rpm for each volt and a propeller 12x12E. The model is the one of the
     tests in libraries/AP_Rust/vesc-core/src/stop.rs. The current of a VESC is the amplitude in one phase, its
     duty cycle is the voltage between two phases'''
     COMMANDS = SET_DUTY, SET_CURRENT, SET_CURRENT_REL
@@ -183,8 +183,10 @@ class Motor:
         # a controller that is off reports the voltage of the turning motor
         self.real_duty = (emf + self.current * self.OHM) / volts if volts > 0 else 0.0
         turns = self.rpm / 60
-        # linear fit of the table of APC
-        load = 1.225 * 0.305**5 / math.tau * min(0.046 * turns**2, 0.090 * turns**2 - 0.098 * turns * wind / 0.305)
+        advance = wind / 0.305
+        # linear fits of the table of APC
+        load = 1.225 * 0.305**5 / math.tau * turns * min(
+            0.059 * turns + 0.042 * advance, 0.080 * turns, 0.190 * turns - 0.151 * advance)
         torque = (self.current - self.IDLE * min(self.rpm / 100, 1)) * self.NM_A - load
         self.rpm = max(self.rpm + torque / self.INERTIA * 9.549 / 1000, 0.0)
 
