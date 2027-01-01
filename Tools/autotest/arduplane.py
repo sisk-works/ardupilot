@@ -17538,11 +17538,16 @@ return update, 200
         text("Pack 105: release refused, not found")
         self.release_pack(4, want_result=FAILED)
         text("Release refused: no pack is battery 4")
+        # a motor that gets slower can feed the bus: full throttle makes sure that there is a load
+        self.set_rc(3, 2000)
+        self.change_mode('FBWA')
         bus.command("set", 104, "max", 1)
         self.delay_sim_time(0.5, "the new limit")
         self.release_pack(110, want_result=FAILED)
         text("Pack 110: release refused, others too weak")
         bus.command("set", 104, "max", 89)
+        self.set_rc(3, 1000)
+        self.change_mode('LOITER')
 
         self.start_subtest("Swap: the pack with the lowest charge goes, new packs come")
         bus.command("pack", 107, 1107, 0.8)
