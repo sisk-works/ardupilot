@@ -388,7 +388,9 @@ void Plane::stabilize_yaw()
       FBWA mode (when we are below GROUND_STEER_ALT)
      */
     float steering_output = 0.0;
-    if (landing.is_flaring() ||
+    if (landing.is_level_roll_out() && !SRV_Channels::function_assigned(SRV_Channel::k_steering)) {
+        steering_output = calc_roll_out_rudder();
+    } else if (landing.is_flaring() ||
         (steer_state.hold_course_cd != -1 && ground_steering)) {
         steering_output = calc_nav_yaw_course();
     } else if (ground_steering) {
@@ -488,7 +490,10 @@ void Plane::stabilize()
         // we are low, with no climb rate, and zero throttle, and very
         // low ground speed. Zero the attitude controller
         // integrators. This prevents integrator buildup pre-takeoff.
-        rollController.reset_I();
+        // The ailerons hold the wings level until the end of a roll-out
+        if (!landing.is_level_roll_out() || ahrs.groundspeed() < 1) {
+            rollController.reset_I();
+        }
         pitchController.reset_I();
         yawController.reset_I();
 
@@ -583,6 +588,24 @@ int16_t Plane::calc_nav_yaw_course(void)
         steering = channel_rudder->stick_mixing(steering);
     }
     return constrain_int16(steering, -4500, 4500);
+}
+
+/*
+  rudder after the touchdown of an aircraft on skids, without a wheel that
+  steers. In a side wind the nose turns into the wind. The skids then slide
+  sideways and their friction rolls the aircraft. So the rudder keeps the nose
+  in the direction of the movement
+ */
+int16_t Plane::calc_roll_out_rudder(void) const
+{
+    const Vector2f velocity = ahrs.groundspeed_vector();
+    if (velocity.length() < 1) {
+        return 0;
+    }
+    const float error_deg = wrap_180(degrees(velocity.angle()) - ahrs.get_yaw_deg());
+    const float rate_degs = degrees(ahrs.get_yaw_rate_earth());
+    // full rudder for 15 degrees, and some damping
+    return constrain_float((3 * error_deg - 0.5f * rate_degs) * 100, -4500, 4500);
 }
 
 /*

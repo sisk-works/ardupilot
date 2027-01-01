@@ -957,6 +957,7 @@ private:
     int16_t calc_nav_yaw_coordinated();
     int16_t calc_nav_yaw_course(void);
     int16_t calc_nav_yaw_ground(void);
+    int16_t calc_roll_out_rudder(void) const;
 
     // Check if there has been a change in attitude estimate which the attitude controllers should be told about
     void check_ahrs_reset();
