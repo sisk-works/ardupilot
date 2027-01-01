@@ -575,7 +575,10 @@ void AP_VESCCAN::show_event(const ap_vesc_event &e) const
         show_winch(MAV_SEVERITY_CRITICAL, "no signal, stopped");
         break;
     case AP_VESC_MOTOR_STOPPED:
-        GCS_SEND_TEXT(MAV_SEVERITY_EMERGENCY, "%s stopped", name);
+        GCS_SEND_TEXT(MAV_SEVERITY_EMERGENCY, "%s stopped%s", name, e.value != 0 ? ", no power" : "");
+        break;
+    case AP_VESC_MOTOR_PWM:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "%s works with the PWM", name);
         break;
     case AP_VESC_PWM_ONLY:
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Motors silent on CAN: they obey the PWM");

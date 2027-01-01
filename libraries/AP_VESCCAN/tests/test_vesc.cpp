@@ -468,7 +468,7 @@ TEST(VESC, random_frames)
         }
         ap_vesc_event e;
         while (ap_vesc_next_event(&v, &e)) {
-            ASSERT_LE(e.what, AP_VESC_ALL_HOT);
+            ASSERT_LE(e.what, AP_VESC_MOTOR_PWM);
         }
     }
 }
