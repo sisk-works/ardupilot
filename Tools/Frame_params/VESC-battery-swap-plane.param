@@ -83,7 +83,7 @@ BATT_FS_LOW_ACT,1           # return and land: low charge, low power, all packs 
 BATT_FS_CRT_ACT,2           # land: critical charge, or no pack carries the bus. Without power it glides, see AUTOLAND_GLIDE
 VESC_PACKS,2                # two packs must carry the bus before takeoff, then one can fail
 VESC_PWR_LOW,700            # W, EST, more than the 494 W of level flight at a pickup and less than the 1,000 W of one pack, so a swap is no failsafe
-VESC_PWR_FULL,1800          # W, EST, full throttle in a pickup. A pack is released only when the other one can give this: one pack gives 2,000 W at its peak and 1,000 W without it
+VESC_PWR_FULL,2000          # W for all loads: 1,800 W for the motors at full throttle in a pickup and 190 W (EST) for the avionics. A pack is released only when the other one reports this. One pack reports 2,050 to 2,100 W with its full peak and 1,000 W without it
 VESC_OPTIONS,1              # permits a pack release in flight. It is still refused when no other pack carries the bus
 
 # voltage of the bus from a divider at pin 4 of POWER1. It tells a dead bus from a cut CAN cable. No failsafe
@@ -196,7 +196,7 @@ AIRSPEED_STALL,14.7         # m/s, computed for the hot field, two packs and no 
 AIRSPEED_MIN,18             # m/s, whole numbers only. 1.22 times the stall speed with two packs and no flap. A request of 18.0 m/s is accepted, a lower one is refused
 AIRSPEED_CRUISE,22          # m/s, 25.5 m/s true in the hot field. The best range is at 20.6 m/s
 AIRSPEED_MAX,34             # m/s, 40 m/s true in the hot field
-TRIM_THROTTLE,60            # %, EST
+TRIM_THROTTLE,55            # %, level cruise in the simulation. EST until a flight log agrees
 THR_SLEWRATE,100            # %/s
 ROLL_LIMIT_DEG,45           # deg
 PTCH_LIM_MAX_DEG,20         # deg
