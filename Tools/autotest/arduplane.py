@@ -18011,22 +18011,26 @@ return update, 200
             "SERVO8_FUNCTION": 3,       # flap
             "SERVO8_MIN": 1000,
             "SERVO8_MAX": 2000,
-            "FLAP_1_SPEED": 30,         # always
+            "FLAP_1_SPEED": 19,         # the requested speed of a pickup is lower
             "FLAP_1_PERCNT": 50,
             "VESC_WN_ID": 10,
             "VESC_WN_STEPS": 1000,
             "VESC_WN_AMPS": 40,
             "VESC_WN_HOLD": 60,
             "VESC_WN_SPEED": 2,
-            "VESC_WN_LENGTH": 15,
+            "VESC_WN_LENGTH": 11,
             "SERVO14_FUNCTION": 133,    # clutch of the winch
             "SERVO14_MIN": 1100,
             "SERVO14_MAX": 1900,
             "VESC_BUS_MIN": 35,
             "MSTOP_BANK": 4,
-            "MSTOP_SPD": 20,
-            "MSTOP_RUD": 60,
+            "MSTOP_SPD": 18,
+            "MSTOP_RUD": 80,
             "MSTOP_BANK_MAX": 20,
+            "THR_OPEN_MAX": 3,
+            "AIRSPEED_STALL": 14.7,
+            "AIRSPEED_MIN": 18,
+            "WP_LOITER_RAD": 200,
             "SIM_WIND_SPD": 0,
         })
 
@@ -18049,6 +18053,22 @@ return update, 200
             if bus.status()['winch']['free']:
                 raise NotAchievedException("The winch does not hold the line")
             self.assert_servo_channel_value(clutch, 1100)
+
+        def line_in():
+            self.run_cmd(mavutil.mavlink.MAV_CMD_DO_WINCH, p1=1, p2=6)
+            self.wait_statustext("Winch: hook is in", check_context=True, timeout=30)
+
+        def approach():
+            '''the speed of a pickup lowers the flaps. The throttle opens 0.5 s before the catch'''
+            self.assert_servo_channel_value(flap, 1000)
+            self.run_cmd(mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_SPEED, p1=0, p2=18.3)
+            self.wait_servo_channel_value(flap, 1500, epsilon=2, timeout=3)
+            self.wait_airspeed(17.3, 19.3, minimum_duration=3, timeout=60)
+            self.assert_servo_channel_value(flap, 1500)
+            self.progress("RESULT throttle of the approach: %u %%" %
+                          self.assert_receive_message('VFR_HUD', timeout=5).throttle)
+            self.run_cmd(mavutil.mavlink.MAV_CMD_USER_2, p1=2.5)
+            self.delay_sim_time(0.5, "the throttle to open")
 
         def stop(motor, text):
             '''gives the time to the reaction. With little throttle the air turns the stopped propeller nearly as
@@ -18108,7 +18128,6 @@ return update, 200
 
         self.start_subtest("What is not a stop")
         fly()
-        self.wait_servo_channel_in_range(flap, 1450, 1550)
         bus.command("motor-speed", 2, 0)
         no_stop(3, "a controller without a speed value")
         bus.command("motor-speed", 2, 1)
@@ -18126,13 +18145,14 @@ return update, 200
         self.set_rc(3, 1000)
         no_stop(10, "GUIDED")
 
-        self.start_subtest("The left motor stops")
+        self.start_subtest("The left motor stops in a pickup")
         line_out()
+        approach()
         stop(1, "Left motor stopped, line released")
         self.wait_servo_channel_value(left, 1000, timeout=1)
         self.wait_servo_channel_in_range(right, 1700, 1900, timeout=1)
         self.assert_mode('RTL')
-        self.wait_servo_channel_value(flap, 1000, timeout=10)
+        self.wait_servo_channel_value(flap, 1000, timeout=2)
         roll_is(4)
         if not bus.status()['winch']['free']:
             raise NotAchievedException("The winch holds the line")
@@ -18142,7 +18162,7 @@ return update, 200
         demand, bank = largest_bank(40)
         if not 15 < demand < 20.1 or bank > 23:
             raise NotAchievedException("Bad bank angle: demand %.1f, real %.1f" % (demand, bank))
-        self.wait_distance_to_home(0, 200, timeout=120)
+        self.wait_distance_to_home(0, 300, timeout=120)
         self.assert_servo_channel_value(left, 1000)
         self.wait_servo_channel_in_range(right, 1100, 2000)
         bus.command("motor-stop", 1, 0)
@@ -18155,6 +18175,7 @@ return update, 200
         self.start_subtest("After a new arm command both motors work. The right one stops")
         fly()
         self.wait_servo_channel_value(left, 1200, comparator=operator.gt)
+        approach()
         stop(2, "Right motor stopped")
         self.wait_servo_channel_value(right, 1000, timeout=1)
         self.wait_servo_channel_in_range(left, 1700, 1900, timeout=1)
@@ -18166,6 +18187,7 @@ return update, 200
 
         self.start_subtest("A pilot keeps the aircraft")
         fly()
+        line_in()
         self.set_rc(3, 1700)
         self.change_mode('FBWA')
         line_out()
@@ -18178,8 +18200,7 @@ return update, 200
 
         self.start_subtest("A pack hangs on line that slipped through the clutch. The measured length is 0.2 m")
         fly()
-        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_WINCH, p1=1, p2=6)
-        self.wait_statustext("Winch: hook is in", check_context=True, timeout=30)
+        line_in()
         line_out()
         bus.command("winch-slip", 7.5)
         bus.command("winch-catch", 104, 1104, 0.9)
@@ -18246,7 +18267,7 @@ return update, 200
             "VESC_WN_AMPS": 40,
             "VESC_WN_HOLD": 60,
             "VESC_WN_SPEED": 2,
-            "VESC_WN_LENGTH": 15,
+            "VESC_WN_LENGTH": 11,
         })
 
         def text(t, timeout=10):
@@ -18314,8 +18335,8 @@ return update, 200
             raise NotAchievedException("The warm pack does not carry the bus")
 
         self.start_subtest("All packs are hot, and a pickup is under way")
-        winch(LENGTH, 12)
-        self.assert_receive_message('WINCH_STATUS', timeout=15, condition="WINCH_STATUS.line_length>11.8")
+        winch(LENGTH, 11)
+        self.assert_receive_message('WINCH_STATUS', timeout=15, condition="WINCH_STATUS.line_length>10.8")
         temp(66, 101, 102, 103)
         text("All packs hot, cells have 66.0 C: pickup goes on")
         quiet(20, ": land", "failsafe")
@@ -18462,7 +18483,7 @@ return update, 200
             "VESC_WN_AMPS": 40,
             "VESC_WN_HOLD": 60,
             "VESC_WN_SPEED": 1,
-            "VESC_WN_LENGTH": 15,
+            "VESC_WN_LENGTH": 11,
         })
         refused("Winch: VESC (ID 10) is silent")
         winch(RETRACT, want_result=FAILED)
@@ -18482,7 +18503,7 @@ return update, 200
         status(HEALTHY, 0)
 
         self.start_subtest("Refused commands")
-        winch(LENGTH, 16, want_result=FAILED)
+        winch(LENGTH, 12, want_result=FAILED)
         text("Winch refused: more than VESC_WN_LENGTH")
         winch(3, want_result=FAILED)
         text("Winch refused: wrong command")
@@ -18930,8 +18951,16 @@ return update, 200
             "MAV3_OPTIONS": 32,
             "GUIDED_GA_TAG": TAG,
             "GUIDED_TIMEOUT": 1,
-            "AIRSPEED_MIN": 13,
+            "GUIDED_GA_BELOW": 25,
+            "GUIDED_GA_MIN": 11,
+            "AIRSPEED_STALL": 14.7,
+            "AIRSPEED_MIN": 18,
             "AIRSPEED_CRUISE": 22,
+            "FLAP_1_SPEED": 19,
+            "FLAP_1_PERCNT": 50,
+            "SERVO5_FUNCTION": 3,       # flap
+            "SERVO5_MIN": 1000,
+            "SERVO5_MAX": 2000,
             "SCHED_LOOP_RATE": 100,
             "RNGFND1_TYPE": 100,
             "RNGFND1_ORIENT": 25,
@@ -18981,11 +19010,15 @@ return update, 200
             self.wait_mode('GUIDED')
 
         def slow():
-            '''the companion computer asks for less than AIRSPEED_CRUISE'''
-            companion.command(mav.MAV_CMD_GUIDED_CHANGE_SPEED, 0, 16)
-            self.wait_airspeed(15, 17, minimum_duration=3, timeout=60)
+            '''the companion computer asks for the lowest speed of a pickup. This lowers the flaps'''
+            self.assert_servo_channel_value(5, 1000)
+            companion.command(mav.MAV_CMD_GUIDED_CHANGE_SPEED, 0, 18)
+            self.wait_servo_channel_value(5, 1500, epsilon=2, timeout=3)
+            self.wait_airspeed(17, 19, minimum_duration=3, timeout=60)
+            self.assert_servo_channel_value(5, 1500)
 
         def cruise():
+            self.wait_servo_channel_value(5, 1000, timeout=3)
             self.wait_airspeed(21, 23, minimum_duration=3, timeout=60)
 
         def no_go_around(seq):
@@ -19075,14 +19108,14 @@ return update, 200
         cruise()
 
         self.start_subtest("The companion computer ends its approach, low")
-        approach(12, 14)
+        approach(15.4, 17)
         mode(AUTO, want=0)
         go_around("companion computer")
         self.wait_current_waypoint(5, timeout=10)
         self.wait_altitude(55, 65, relative=True, timeout=60)
 
         self.start_subtest("The companion computer stops")
-        approach(12, 14)
+        approach(15.4, 17)
         slow()
         self.delay_sim_time(3, "a go-around that must not come")
         self.assert_mode_is('GUIDED')
@@ -19098,14 +19131,14 @@ return update, 200
         cruise()
 
         self.start_subtest("Too low")
-        approach(4, 14)
+        approach(4, 17)
         go_around("too low")
         lowest = self.get_altitude(relative=True)
-        if lowest < 5:
+        if lowest < 8:
             raise NotAchievedException("The go-around came at %f m" % lowest)
 
         self.start_subtest("The rangefinder has no value")
-        approach(12, 14)
+        approach(15.4, 17)
         self.set_parameter("RNGFND1_MAX", 5)
         go_around("no rangefinder")
         self.set_parameter("RNGFND1_MAX", 80)
@@ -19119,7 +19152,7 @@ return update, 200
                              frame=mav.MAV_FRAME_GLOBAL)
         self.wait_altitude(40, 70, relative=True, timeout=120)
         set_home(home_alt - 40)
-        approach(52, 54, ground=40)
+        approach(55.4, 57, ground=40)
         companion.roll = None
         go_around("no roll request")
         set_home(home_alt)
@@ -19127,7 +19160,7 @@ return update, 200
 
         self.start_subtest("No tag in the mission")
         self.set_parameter("GUIDED_GA_TAG", TAG + 1)
-        approach(12, 14)
+        approach(15.4, 17)
         companion.roll = None
         go_around("no jump tag 101, RTL", 'RTL')
         self.wait_altitude(40, 200, relative=True, timeout=120)
