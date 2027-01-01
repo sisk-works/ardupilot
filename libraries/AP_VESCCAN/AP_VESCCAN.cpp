@@ -260,7 +260,7 @@ void AP_VESCCAN::update()
     for (uint8_t i=0; i<_num_motors; i++) {
         values[i] = throttle(_channel[i]);
     }
-    if (!hal.util->get_soft_armed()) {
+    if (!hal.util->get_soft_armed() || AP_HAL::millis() - _line_free_ms > CLUTCH_OPEN_MS) {
         _line_free = false;
     }
     if (_winch_id != 0) {
@@ -748,6 +748,7 @@ bool AP_VESCCAN::winch_command(float action, float length, float rate)
     if (number == WINCH_ABANDON_LINE) {
         // the servo works also when the controller of the winch is silent
         _line_free = true;
+        _line_free_ms = AP_HAL::millis();
         move_clutch();
     }
     const char *reason = nullptr;

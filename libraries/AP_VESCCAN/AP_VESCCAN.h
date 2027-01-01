@@ -199,6 +199,9 @@ private:
     AP_Float _bus_min;
 
     bool _line_free;        // the clutch of the winch is open
+    uint32_t _line_free_ms; // time of the command for it
+    // the line is off the drum before this. Then the servo needs no power against the spring of the clutch
+    static const uint16_t CLUTCH_OPEN_MS = 20000;
     void move_clutch() const;
 
     static const uint8_t MAX_MOTORS = 12;
