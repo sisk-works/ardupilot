@@ -92,20 +92,38 @@ class Pack:
         self.fault = False
         self.deaf = False
         self.stuck = False
-        self.latch_ms = None        # time on the bus after a latch that did not open
+        self.back_ms = None         # time since a release that did not open: the shaft goes back to the lock
+        self.frame_ms = None        # time since the last release frame
+        self.opens = False          # the release is complete
         self.mute = False
         self.amps = 0.0
 
     def step(self):
         '''one millisecond'''
         self.age_ms += 1
-        if self.latch_ms is not None and self.state == SHARING:
-            self.latch_ms += 1
-            if self.latch_ms >= 10000:
-                self.latch_ms = None
-        if self.stuck and self.state == RELEASED and self.age_ms > 1500:
-            self.state = FAULT      # its seat contacts are closed. It goes back to work
-            self.latch_ms = 0
+        if self.frame_ms is not None:
+            self.frame_ms += 1
+            if self.frame_ms > 1000 and self.state != RELEASED:
+                self.frame_ms = None    # no second frame, or the latches did not start: it forgets the release
+                self.opens = False
+                if self.state == LEAVE:
+                    self.state = SHARING
+        if self.back_ms is not None:
+            self.back_ms += 1
+            if self.opens and self.back_ms >= 900:
+                self.back_ms = None
+                self.state = RELEASED
+                self.age_ms = 0
+            elif self.back_ms >= 900 and self.frame_ms is None:
+                self.back_ms = None
+                self.age_ms = 0         # CHECK: it goes back to work
+            elif self.back_ms >= 20:
+                self.state = CHECK
+        elif self.stuck and self.state == RELEASED and self.age_ms > 1500:
+            self.state = FAULT      # its seat contacts are closed
+            self.back_ms = 0
+            self.frame_ms = None
+            self.opens = False
         elif self.fault:
             self.state = FAULT
         elif self.state == FAULT:
@@ -118,10 +136,17 @@ class Pack:
 
     def on_release(self, data):
         '''the first frame takes it off the bus, the second one opens the latches'''
-        if data != RELEASE_KEY or self.deaf or self.latch_ms is not None:
+        if data != RELEASE_KEY or self.deaf or self.back_ms is not None and self.back_ms < 10:
             return
-        self.state = {SHARING: LEAVE, LEAVE: RELEASED}.get(self.state, self.state)
-        self.age_ms = 0
+        if self.state != SHARING and self.frame_ms is not None and self.frame_ms >= 20:
+            self.opens = True
+        self.frame_ms = 0
+        if self.state == SHARING:
+            self.state = LEAVE
+            self.age_ms = 0
+        elif self.state == LEAVE and self.opens:
+            self.state = RELEASED
+            self.age_ms = 0
 
     def volts(self):
         '''voltage of the cells'''

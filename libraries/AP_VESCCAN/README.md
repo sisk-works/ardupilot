@@ -27,7 +27,7 @@ DroneCAN nodes. In the motor controllers switch on the status messages 1 and 4
 | `VESC_RV` | mask of motors that turn in both directions |
 | `VESC_PACKS` | number of packs that must carry the bus before arming |
 | `VESC_PWR_LOW` | W. The packs report what they can give now. Less than this for 3 s is a low battery |
-| `VESC_PWR_FULL` | W for full throttle. In flight a pack can be released only when the others report this much. 0 is no limit |
+| `VESC_PWR_FULL` | W for full throttle and all other loads. In flight a pack can be released only when the others report this much. 0 is no limit |
 | `VESC_OPTIONS` | bit 0 permits the release of a pack when armed |
 | `VESC_BUS_BATT` | number of a battery monitor that measures the bus voltage without CAN, see "Bus without power" |
 | `VESC_BUS_MIN` | V. Below it the motors give no thrust |
@@ -327,12 +327,15 @@ the load of this moment counts.
 ### The bay must be free
 
 A released pack is gone when its frames stop for 1 s, because it has no power without its bay. Its latches can
-stay closed. Then its seat contacts show it that it is still there, and after 1.5 s it goes back to work. Its
-firmware then ignores a release for 10 s. The vehicle must not pick up a pack for a bay that is not free:
+stay closed. Then its seat contacts show it that it is still there, and it reports a fault after 1.5 s. Its latches
+go back to the lock in 0.9 s, and then it goes back to work. It does not try again by itself. A pack also forgets a
+release when its processor starts again. The vehicle must not pick up a pack for a bay that is not free:
 
 1. A command for more line waits. Message: `Winch: waits for a free bay`. When the pack is gone the line goes
    out: `Winch: bay is free, line out`.
-2. A pack that stays gets three tries, 13 s apart. Message: `Pack 103: still in its bay, try 2 comes`.
+2. A pack that stays gets three tries, 2.4 s apart. The driver sends the two release frames again 0.5 s after the
+   fault, and the latches open 0.9 s after it. The rules for the other packs are the same as for the first try. When
+   they do not permit it, the try waits for 4 s at most. Message: `Pack 103: still in its bay, try 2 comes`.
 3. After the third one: `Pack 103: release failed` and `No free bay: no line out, no pickup`. A command
    for more line is refused until the pack is gone, a new release starts or the vehicle is disarmed.
 4. ArduPlane in AUTO then goes on at the tag `GUIDED_GA_TAG`, as after a go-around: `No pickup: mission goes
@@ -341,7 +344,7 @@ firmware then ignores a release for 10 s. The vehicle must not pick up a pack fo
 5. The low approach of a companion computer ends with `Go-around: no free bay` while the bay is not free.
 
 A release of a mission that is refused has the same result as step 3. A mission must have
-the time for three tries between the release and the pickup: 27 s (simulated) and the time for the line.
+the time for three tries between the release and the pickup: 6.3 s (simulated) and the time for the line.
 
 ## Winch
 
