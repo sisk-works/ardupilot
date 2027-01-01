@@ -145,7 +145,7 @@ RNGFND_LANDING,1            # also for the flare
 # go-around from a pickup that the companion computer flies in GUIDED
 GUIDED_GA_TAG,100           # the mission needs JUMP_TAG 100 where the go-around starts. AUTO from the companion computer also starts there. Without the tag the aircraft returns
 GUIDED_GA_BELOW,25          # m, the checks start here. It must be less than the range of the rangefinder, 30 m on a dark surface
-GUIDED_GA_MIN,11            # m, height of the aircraft. The hook hangs 10 m below it. The aircraft is at 15.4 m at the catch
+GUIDED_GA_MIN,11            # m, height of the aircraft. The hook hangs 10 m below it. The approach is at 14.4 m
 GUIDED_GA_TIME,0.7          # s without a roll request, less than GUIDED_TIMEOUT
 FENCE_ACTION,1              # return. With 6 or 7 the aircraft stays in GUIDED
 
@@ -208,13 +208,13 @@ WP_LOITER_RAD,200           # m, computed: MSTOP_BANK_MAX can hold this circle i
 # flaps for a pickup. They go down when the requested airspeed is FLAP_1_SPEED or less. A change of the mode
 # requests AIRSPEED_CRUISE again, so they go up after the pickup and in a go-around. They also go up when a motor stops
 FLAP_1_SPEED,19             # m/s, more than the 18.3 m/s of the approach
-FLAP_1_PERCNT,50            # %, 20 deg. EST: 100 % is 40 deg. Set MIN and MAX of SERVO5 and SERVO6 for this travel
+FLAP_1_PERCNT,67            # %, 20 deg. 100 % is 30 deg, the travel that the hinge permits. Set MIN and MAX of SERVO5 and SERVO6 for it
 
 # landing, also without power of the motors
 LAND_FLARE_ALT,3            # m, EST
 LAND_FLARE_SEC,2.5          # s, EST
 LAND_PITCH_DEG,3            # deg, EST
-LAND_FLAP_PERCNT,100        # %, EST, flaps for the landing, also with a stopped motor
+LAND_FLAP_PERCNT,100        # %, EST, 30 deg, flaps for the landing, also with a stopped motor
 LAND_DISARMDELAY,5          # s
 TECS_LAND_ARSPD,17          # m/s, 1.21 times the stall speed with two packs and flap 20 deg. AIRSPEED_MIN holds it at 18 until the last part of the final
 AUTOLAND_GLIDE,8            # EST, m over the ground for 1 m of height without thrust. Computed 11 without the drag of the propellers and flaps. Measure it
