@@ -197,8 +197,8 @@ Four status frames in series must show this. In a calculated model of the motors
 
 With little throttle the air turns the propellers and the live motor also has no current. No thrust is
 missing then, and the driver finds the stop when the throttle goes up: 0.07 to 0.2 s after it opens. After a
-command of less than 3 % it can need 0.3 s. With a propeller 12x8, 250 rpm for each volt, 44 V and 18.3 m/s
-the live motor has 5 A from 52 % of throttle (calculated).
+command of less than 3 % it can need 0.3 s. With a propeller 12x12E, 250 rpm for each volt, 44 V and 18.3
+m/s the live motor has 5 A from 37 % of throttle (calculated). It then gives 2.4 N.
 
 These are not a stop:
 
