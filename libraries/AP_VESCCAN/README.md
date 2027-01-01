@@ -191,13 +191,14 @@ in the same air, so the live motor shows the current that the other one must hav
 | 5 A or more | less than 2 A, or less than 20 % of the duty cycle of the live motor (it is blocked) |
 | 15 A or more, when the other motor is as fast | the same. So it finds the loss of a propeller |
 
-Four status frames in series must show this. At 50 Hz the driver finds the stop in 0.06 to 0.2 s. The loss
-of a propeller can need 0.4 s when the current has noise of 1 A. The time is the same when the throttle
-opens after the stop.
+Four status frames in series must show this. In a calculated model of the motors with status frames at
+50 Hz and some lost frames the driver finds the stop in 0.06 to 0.21 s. The loss of a propeller can need
+0.5 s when the current has noise of 1 A.
 
 With little throttle the air turns the propellers and the live motor also has no current. No thrust is
-missing then, and the driver finds the stop when the throttle goes up. With a propeller 12x8, 250 rpm for
-each volt, 44 V and 18.3 m/s the live motor has 5 A from 52 % of throttle (calculated).
+missing then, and the driver finds the stop when the throttle goes up: 0.07 to 0.2 s after it opens. After a
+command of less than 3 % it can need 0.3 s. With a propeller 12x8, 250 rpm for each volt, 44 V and 18.3 m/s
+the live motor has 5 A from 52 % of throttle (calculated).
 
 These are not a stop:
 
@@ -205,11 +206,13 @@ These are not a stop:
 - two motors without current, for example when the battery is cut
 - a command that is less than 90 % of the command of the other motor
 - a command that falls faster than 25 % in 1 s, until the fall ends
-- a motor that did not run since both stood still, for 1 s. So one motor can start later than the other
+- the first start after arming, for 1 s, because one motor can start later than the other
+- a motor that stood still, for 1 s, when it has current. It can be in its start. So a motor that was blocked
+  at low throttle needs 1 s after the throttle opens
+- the time in which the live motor gets its speed back after it stood still or its controller was silent
 
-The values fit motors with an idle current of less than 2 A. Use `SCHED_LOOP_RATE` 200: in the simulation of
-the motors, large steps of the command at 50 Hz looked like a stop one time, at 40 m/s and with two motors
-that were 10 % different.
+The values fit motors with an idle current of less than 2 A. Use `SCHED_LOOP_RATE` 200. With 50 Hz a fast
+move of the throttle has large steps, and in the model such steps at 40 m/s could look like a stop.
 
 The message is `VESC: motor 1 (ID 1) stopped`. With `MSTOP_BANK` more than 0 ArduPlane also
 does this, for the throttle functions 73 (left) and 74 (right):

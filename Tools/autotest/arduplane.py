@@ -18071,16 +18071,19 @@ return update, 200
             self.delay_sim_time(0.5, "the throttle to open")
 
         def stop(motor, text):
-            '''gives the time to the reaction. With little throttle the air turns the stopped propeller nearly as
-            fast as the live one: no thrust is missing then, and the stop shows when the throttle goes up'''
+            '''gives the time to the reaction. With little throttle the live motor also has no current: no thrust
+            is missing then, and the stop shows when the throttle opens'''
             throttle = self.assert_receive_message('VFR_HUD', timeout=5).throttle
-            limit = 0.5 if throttle >= 45 else 5
-            before = self.get_sim_time()
+            opens = throttle < 65
             bus.command("motor-stop", motor, 1)
+            if opens:
+                self.run_cmd(mavutil.mavlink.MAV_CMD_USER_2, p1=2.5)
+            before = self.get_sim_time()
             self.wait_text(text, check_context=True, timeout=5)
             seconds = self.get_sim_time_cached() - before
-            self.progress("RESULT motor %u: %.2f s to the reaction, throttle %u %%" % (motor, seconds, throttle))
-            if seconds > limit:
+            self.progress("RESULT motor %u: %.2f s to the reaction, throttle %u %%%s" %
+                          (motor, seconds, throttle, ", then open" if opens else ""))
+            if seconds > 0.5:
                 raise NotAchievedException("The reaction came after %.2f s" % seconds)
 
         def roll_is(degrees):
@@ -18171,6 +18174,31 @@ return update, 200
         self.fly_home_land_and_disarm()
         self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
         self.change_mode('MANUAL')
+
+        for percent, motor, side in (0, 1, "Left"), (5, 2, "Right"), (15, 1, "Left"), (30, 2, "Right"):
+            self.start_subtest("A motor stops with %u %% of throttle, then the throttle opens" % percent)
+            fly()
+            old = {name: self.get_parameter(name) for name in ("THR_MIN", "THR_MAX", "TKOFF_THR_MAX")}
+            self.set_parameters({"THR_MIN": percent, "THR_MAX": percent + 1, "TKOFF_THR_MAX": 100})
+            self.wait_servo_channel_value(left, 1000 + 10 * percent, epsilon=12, timeout=5)
+            bus.command("motor-stop", motor, 1)
+            no_stop(1.5, "no thrust is missing")
+            self.run_cmd(mavutil.mavlink.MAV_CMD_USER_2, p1=2.5)
+            self.wait_text("%s motor stopped" % side, check_context=True, timeout=5)
+            self.set_parameters(old)
+            self.delay_sim_time(1, "the log")
+            times = {}
+            log = self.dfreader_for_current_onboard_log()
+            while True:
+                m = log.recv_match(type='MSG')
+                if m is None:
+                    break
+                times.update({text: m.TimeUS for text in ("Throttle open", "motor stopped") if text in m.Message})
+            ms = (times["motor stopped"] - times["Throttle open"]) / 1000
+            self.progress("RESULT motor %u, %u %%: %.0f ms from the open throttle to the reaction" % (motor, percent, ms))
+            if not 0 < ms <= 300:
+                raise NotAchievedException("The reaction came after %.0f ms" % ms)
+            end_flight()
 
         self.start_subtest("After a new arm command both motors work. The right one stops")
         fly()

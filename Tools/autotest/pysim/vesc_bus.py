@@ -15,7 +15,7 @@ SITL waits for it. Commands come as lines on the standard input:
   cut 0|1                   the CAN cable between the autopilot and all nodes is cut
   motor ID                  a motor controller has power
   motor-off ID
-  motor-stop ID 0|1         the motor gives no torque, the air turns the propeller
+  motor-stop ID 0|1         the controller is off: no current, the air turns the propeller
   motor-speed ID 0|1        the controller reports the speed. 0: it reports zero
   motor-fault ID CODE
   winch ID STEPS            the motor controller of a winch has power, the line is in
@@ -143,27 +143,50 @@ class Pack:
 
 
 class Motor:
-    '''a motor controller'''
+    '''a motor controller with a motor of 250 rpm for each volt and a propeller 12x8. The model is the one of the
+    tests in libraries/AP_Rust/vesc-core/src/stop.rs. The current of a VESC is the amplitude in one phase, its
+    duty cycle is the voltage between two phases'''
     COMMANDS = SET_DUTY, SET_CURRENT, SET_CURRENT_REL
-    WIND = 0.45             # speed of a propeller that the air turns, part of the full speed
+    POLE_PAIRS = 7
+    RPM_V = 250
+    FOC = 0.866             # factor between one phase and two phases
+    OHM = 0.076 * FOC
+    NM_A = FOC * 9.549 / RPM_V
+    IDLE = 1 / FOC          # A
+    INERTIA = 2.2e-4        # kg m^2, estimate
+    LIMIT, BRAKE, INPUT = 40, 10, 24    # A, the input is the current from the battery
 
     def __init__(self, id):
         self.id = id
         self.fault = 0
-        self.duty = 0.0
-        self.speed = 0.0        # part of the full speed
+        self.duty = 0.0         # command
+        self.rpm = 0.0
+        self.current = 0.0
+        self.real_duty = 0.0
         self.stopped = False
         self.has_speed = True
         self.age_ms = 0
         self.commands = 0
 
-    def step(self):
+    def step(self, volts, wind):
         '''one millisecond'''
         self.age_ms += 1
         if self.age_ms > 500:
             self.duty = 0.0
-        want = self.WIND if self.stopped else 0.2 + 0.8 * self.duty if self.duty else 0.0
-        self.speed += (want - self.speed) / (100 if want > self.speed else 300)
+        # V, the voltage that the motor makes
+        emf = self.rpm / self.RPM_V
+        if self.stopped or self.duty == 0:
+            self.current = 0.0
+        else:
+            self.current = min(max((abs(self.duty) * volts - emf) / self.OHM, -self.BRAKE), self.LIMIT,
+                               self.INPUT / self.FOC / max(self.real_duty, 0.05))
+        # a controller that is off reports the voltage of the turning motor
+        self.real_duty = (emf + self.current * self.OHM) / volts if volts > 0 else 0.0
+        turns = self.rpm / 60
+        # linear fit of the table of APC
+        load = 1.225 * 0.305**5 / math.tau * min(0.046 * turns**2, 0.090 * turns**2 - 0.098 * turns * wind / 0.305)
+        torque = (self.current - self.IDLE * min(self.rpm / 100, 1)) * self.NM_A - load
+        self.rpm = max(self.rpm + torque / self.INERTIA * 9.549 / 1000, 0.0)
 
     def on_command(self, command, data):
         '''each command has one number'''
@@ -174,15 +197,13 @@ class Motor:
 
     def amps(self):
         '''current from the battery'''
-        return 0.0 if self.stopped else 60 * abs(self.duty)
+        return self.FOC * self.current * self.real_duty
 
     def frames(self, ms, volts):
         '''frames of this millisecond'''
         if ms % 20 == self.id % 20:
-            erpm = round(70000 * self.speed) if self.has_speed else 0
-            # a controller that is off reports the voltage of the turning motor
-            duty = self.speed if self.stopped else self.duty
-            yield STATUS, struct.pack('>ihh', erpm, round(10 * self.amps()), round(1000 * duty))
+            erpm = round(self.POLE_PAIRS * self.rpm) if self.has_speed else 0
+            yield STATUS, struct.pack('>ihh', erpm, round(10 * self.current), round(1000 * self.real_duty))
             yield STATUS_4, struct.pack('>hhhh', 415, 523, round(10 * self.amps()), 0)
             yield STATUS_5, struct.pack('>ihh', 0, round(10 * volts), 0)
 
@@ -208,7 +229,7 @@ class Winch(Motor):
         self.slip = 0.0         # line that is out and not in the tachometer
         self.free = False       # the last command was zero current
 
-    def step(self):
+    def step(self, volts, wind):
         '''one millisecond'''
         self.age_ms += 1
         if self.age_ms > self.TIMEOUT_MS:
@@ -281,6 +302,7 @@ class Bus:
         self.winch = None
         self.backup = None      # V
         self.volts = 56.0
+        self.airspeed = 0.0     # m/s
         self.cut = False
         self.ms = None
         self.wrong = 0
@@ -353,8 +375,10 @@ class Bus:
         controllers = list(self.motors.values()) + [self.winch] * (self.winch is not None)
         nodes = list(self.packs.values()) + controllers
         amps = 2 + sum(m.amps() for m in controllers)
-        for node in nodes:
-            node.step()
+        for c in controllers:
+            c.step(self.volts, self.airspeed)
+        for p in self.packs.values():
+            p.step()
         pack = self.winch.seated() if self.winch is not None else None
         if pack is not None:
             self.packs[pack[0]] = Pack(*pack)
@@ -376,6 +400,8 @@ class Bus:
             except BlockingIOError:
                 return
             time_us, = struct.unpack('<Q', packet[:8])
+            # struct sitl_fdm
+            self.airspeed = max(struct.unpack_from('<d', packet, 176)[0], 0.0)
             ms = time_us // 1000
             if self.ms is None or not 0 <= ms - self.ms < 1000:
                 self.ms = ms    # SITL started again
@@ -429,6 +455,7 @@ class Bus:
         elif name == 'status':
             print(json.dumps({
                 'ms': self.ms,
+                'airspeed': self.airspeed,
                 'wrong': self.wrong,
                 'packs': {p.id: p.__dict__ for p in self.packs.values()},
                 'motors': {m.id: m.__dict__ for m in self.motors.values()},
