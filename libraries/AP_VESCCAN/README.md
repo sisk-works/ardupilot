@@ -27,6 +27,7 @@ DroneCAN nodes. In the motor controllers switch on the status messages 1 and 4
 | `VESC_RV` | mask of motors that turn in both directions |
 | `VESC_PACKS` | number of packs that must carry the bus before arming |
 | `VESC_PWR_LOW` | W. The packs report what they can give now. Less than this for 3 s is a low battery |
+| `VESC_PWR_FULL` | W for full throttle. In flight a pack can be released only when the others report this much. 0 is no limit |
 | `VESC_OPTIONS` | bit 0 permits the release of a pack when armed |
 | `VESC_BUS_BATT` | number of a battery monitor that measures the bus voltage without CAN, see "Bus without power" |
 | `VESC_BUS_MIN` | V. Below it the motors give no thrust |
@@ -83,7 +84,8 @@ when `VESC_PACKS` or `VESC_PWR_LOW` is set.
 | the bus has no power, or its state is not known, for 2 s | `BATT_FS_CRT_ACT` |
 | packs and motor controllers are silent, but the bus has power | `BATT_FS_LOW_ACT` |
 | charge below `BATT_CRT_MAH`, voltage below `BATT_CRT_VOLT` | `BATT_FS_CRT_ACT` |
-| a motor controller is silent for 1 s or has a fault | message only |
+| a motor controller has a fault | message only |
+| a motor controller is silent for 1 s | message. See "Stop of one motor" for the case that its motor also stopped |
 
 The packs report their charge in percent. The mAh values are this part of
 `BATT_CAPACITY`. Leave the limits of the batteries of type 34 at 0: a pack with a
@@ -202,7 +204,8 @@ m/s the live motor has 5 A from 37 % of throttle (calculated). It then gives 2.4
 
 These are not a stop:
 
-- a throttle command of zero, a silent controller, or a frame without a speed value
+- a throttle command of zero, or a frame without a speed value
+- a silent controller alone, see below
 - two motors without current, for example when the battery is cut
 - a command that is less than 90 % of the command of the other motor
 - a command that falls faster than 25 % in 1 s, until the fall ends
@@ -213,6 +216,37 @@ These are not a stop:
 
 The values fit motors with an idle current of less than 2 A. Use `SCHED_LOOP_RATE` 200. With 50 Hz a fast
 move of the throttle has large steps, and in the model such steps at 40 m/s could look like a stop.
+
+### A silent controller
+
+Silence is no proof of a stop. With a cut CAN wire the controller obeys the PWM and its motor pulls. A
+controller without power is also silent, but its motor is stopped. The current of the packs shows the difference:
+
+rest = current of all packs - current of the live motor - current of the winch
+
+| The live motor takes 8 A or more, and the rest is | Result |
+|---|---|
+| less than 25 % of the current of the live motor, in 4 status frames | the silent motor is stopped: `VESC: motor 1 (ID 1) stopped, no power`. The reaction is the one below |
+| more than 60 % of it, in 25 status frames | message only: `VESC: motor 1 (ID 1) works with the PWM` |
+
+With one good motor the rest has its current and the electronics. Without it the rest is only the electronics.
+
+- The values count only with a steady throttle, because a controller needs 0.1 s to change to the PWM and then
+  changes its duty cycle with 4 % in 20 ms.
+- The sum of the packs must first show all sources: 10 good values while both controllers send and both
+  motors together take 8 A. A pack that becomes silent can still give power, so after that the sum must show it again.
+- In the calculated model the driver finds a dead controller in 0.32 s at full throttle and in 0.55 s at 70 %.
+  When the throttle opens after the fault it needs 0.52 s from 50 % and 0.86 s from 0 %.
+
+**What it does not find:**
+
+- With less than about 55 % of throttle the live motor takes less than 8 A. The message is only `is silent` until
+  the throttle opens. The thrust that is missing is then small.
+- After a pack was lost without a word, or with a pack that gives power and is not on CAN, there is no result
+  for a silent controller.
+- A dead controller that starts again in flight does not end the state of a stopped motor.
+
+### Reaction
 
 The message is `VESC: motor 1 (ID 1) stopped`. With `MSTOP_BANK` more than 0 ArduPlane also
 does this, for the throttle functions 73 (left) and 74 (right):
@@ -282,7 +316,30 @@ times the time of the last one. `THR_OPEN_MAX` 0 switches it off.
 The driver refuses it when the vehicle is armed and bit 0 of `VESC_OPTIONS` is not
 set, when no other pack carries the bus, when the other packs can not carry the
 load, and when a release is active. The ground station gets `FAILED` and a message
-with the reason. In a mission the vehicle goes on with the next item.
+with the reason.
+
+The load of this moment can be small, and the pickup needs full throttle. So in flight the other packs must also
+report `VESC_PWR_FULL`: their current limits x the bus voltage. When the voltage is not known only
+the load of this moment counts.
+
+### The bay must be free
+
+A released pack is gone when its frames stop for 1 s, because it has no power without its bay. Its latches can
+stay closed. Then its seat contacts show it that it is still there, and after 1.5 s it goes back to work. Its
+firmware then ignores a release for 10 s. The vehicle must not pick up a pack for a bay that is not free:
+
+1. A command for more line waits. Message: `Winch: waits for a free bay`. When the pack is gone the line goes
+   out: `Winch: bay is free, line out`.
+2. A pack that stays gets three tries, 13 s apart. Message: `Pack 103: still in its bay, try 2 comes`.
+3. After the third one: `Pack 103: release failed` and `No free bay: no line out, no pickup`. A command
+   for more line is refused until the pack is gone, a new release starts or the vehicle is disarmed.
+4. ArduPlane in AUTO then goes on at the tag `GUIDED_GA_TAG`, as after a go-around: `No pickup: mission goes
+   on at tag 100`. It does this only when the tag comes later in the mission, and not in a landing. Without the tag
+   the mission flies the pickup with the line in.
+5. The low approach of a companion computer ends with `Go-around: no free bay` while the bay is not free.
+
+A release of a mission that is refused has the same result as step 3. A mission must have
+the time for three tries between the release and the pickup: 27 s (simulated) and the time for the line.
 
 ## Winch
 
@@ -316,7 +373,8 @@ goes on with the next item at once:
 
 A servo with `SERVOn_FUNCTION` 133 opens the clutch between the reel and the motor. Its `MAX` is
 the open clutch, its `MIN` the closed one. It works also when the controller of the winch is silent. The
-next other movement closes the clutch.
+next other movement closes the clutch. It also closes 20 s after the command, when the line is off the reel. An open
+clutch needs power for the servo against a spring, and a bus that starts again does not have this power.
 
 With 0 the driver sends nothing. Then the timeout brake of the controller holds the line. Use 8
 to let the line go.
@@ -368,8 +426,9 @@ driver waits, and it does not arm.
 They need no VESC. `Tools/Frame_params/VESC-battery-swap-plane.param` has the values.
 
 - **Backup battery of the electronics:** `BATT5_MONITOR` 3 measures its voltage at an analog pin. ArduPilot
-  does not arm when it is below `BATT5_ARM_VOLT`. In flight it gives only a message. With a
-  DroneCAN battery monitor use 8 and `BATT5_SERIAL_NUM`.
+  does not arm when it is below `BATT5_ARM_VOLT`, also with 0 V. In flight it gives only a message:
+  `Battery 5 is low` below `BATT5_LOW_VOLT`, and `Battery 5 is missing` after 5 s with less than 10 % of it. This needs
+  a `BATT5_LOW_VOLT` of more than 0. With a DroneCAN battery monitor use 8 and `BATT5_SERIAL_NUM`.
 - **Two rates for the PWM outputs:** `SERVO_FAST_MASK` and `SERVO_FAST_RATE` give digital servos a fast
   rate, and `SERVO_RATE` stays 50 Hz for the motor controllers. Outputs with the same timer
   always have the same rate. On a Pixhawk 6C these are 1 and 2, 3 and 4, 5 to 8, 9 to 12, 13
@@ -425,7 +484,7 @@ They need no VESC. `Tools/Frame_params/VESC-battery-swap-plane.param` has the va
 
     libraries/AP_Rust/vesc-core: cargo test
     ./waf --targets tests/test_vesc
-    Tools/autotest/autotest.py build.Plane test.Plane.VESCBus test.Plane.VESCWinch
+    Tools/autotest/autotest.py build.Plane test.Plane.VESCBus test.Plane.VESCWinch test.Plane.VESCPickupBay
     Tools/autotest/autotest.py test.Plane.VESCPowerLoss test.Plane.VESCGlideLanding
     Tools/autotest/autotest.py test.Plane.VESCMotorStop test.Plane.VESCOpenThrottle test.Plane.VESCPackHeat
     Tools/autotest/autotest.py test.Plane.BackupBattery test.Plane.GCSLinkLost
