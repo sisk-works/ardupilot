@@ -18825,6 +18825,10 @@ return update, 200
         def text(t):
             self.wait_statustext(t, check_context=True, timeout=30)
 
+        def volts(v):
+            '''multiplier of the pin for this voltage'''
+            return 10.1 * v / 12.6
+
         self.start_subtest("Pre-arm checks")
         refused("Battery 5 unhealthy")
         bus.command("backup", 14)
@@ -18855,7 +18859,7 @@ return update, 200
         self.wait_mode('RTL')
         self.fly_home_land_and_disarm()
 
-        self.start_subtest("A backup battery at an analog pin")
+        self.start_subtest("A backup battery at an analog pin. Without a battery the pin has 0 V")
         self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
         self.set_parameters({
             "SIM_BATT_VOLTAGE": 12.6,
@@ -18865,7 +18869,7 @@ return update, 200
         self.reboot_sitl()
         self.set_parameters({
             "BATT5_VOLT_PIN": 13,
-            "BATT5_VOLT_MULT": 10.1 * 6.4 / 12.6,
+            "BATT5_VOLT_MULT": volts(6.4),
             "BATT5_CURR_PIN": -1,
             "BATT5_ARM_VOLT": 6.5,
             "BATT5_LOW_VOLT": 6.2,
@@ -18874,10 +18878,22 @@ return update, 200
         self.reboot_sitl()
         self.context_clear_collection('STATUSTEXT')
         refused("Battery 5 below minimum arming voltage")
-        self.set_parameter("BATT5_ARM_VOLT", 6.3)
+        self.set_parameters({
+            "BATT5_ARM_VOLT": 6.3,
+            "BATT5_VOLT_MULT": 0,
+        })
+        self.delay_sim_time(2, "the voltage")
+        refused("Battery 5 below minimum arming voltage")
+        self.set_parameter("BATT5_VOLT_MULT", volts(6.4))
+        self.delay_sim_time(2, "the voltage")
         self.takeoff(alt=60, mode='TAKEOFF')
         self.change_mode('LOITER')
-        self.set_parameter("BATT5_VOLT_MULT", 10.1 * 6 / 12.6)
+        self.context_clear_collection('STATUSTEXT')
+        self.set_parameter("BATT5_VOLT_MULT", 0)
+        text("Battery 5 is missing, last: 0.00V")
+        self.delay_sim_time(5, "a failsafe that must not come")
+        self.assert_mode_is('LOITER')
+        self.set_parameter("BATT5_VOLT_MULT", volts(6))
         text("Battery 5 is low 5.")
         self.delay_sim_time(5, "a failsafe that must not come")
         self.assert_mode_is('LOITER')
