@@ -21,6 +21,7 @@
 //! error of 10 A at half throttle.
 
 use crate::age;
+use crate::silent::{Found, Silent};
 use vesc_can::motor::Motor;
 
 /// A, a stopped motor has less. The idle current of a 300 g motor without propeller is 1.2 A
@@ -63,6 +64,9 @@ pub struct Stop {
     turns: [u8; 2],
     count: [u8; 2],
     stopped: Option<u8>,
+    silent: Silent,
+    /// The controller of this motor is silent, and the motor works. It comes one time
+    works: Option<u8>,
 }
 
 impl Stop {
@@ -72,16 +76,36 @@ impl Stop {
         self.stopped
     }
 
+    /// The controller of this motor is silent, and the motor works with the PWM. It comes one time
+    pub fn take_works(&mut self) -> Option<u8> {
+        self.works.take()
+    }
+
+    /// A pack that carried the bus is silent
+    pub fn distrust(&mut self) {
+        self.silent.distrust();
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 
-    /// Motor `n` sent its status 1. `commands` are the throttles that go to the motors now, 0 when not armed.
-    pub fn on_status(&mut self, n: u8, motors: [&Motor; 2], commands: [f32; 2], now: u32) {
+    /// Motor `n` sent its status 1. `commands` are the throttles that go to the motors now, 0 when not armed. `packs` is the
+    /// current of all packs without the winch, `None` when it is not known.
+    pub fn on_status(&mut self, n: u8, motors: [&Motor; 2], commands: [f32; 2], packs: Option<f32>, now: u32) {
         let ([first, second], [a, b]) = (motors, commands);
         let (me, other, mine, its) = if n == 0 { (first, second, a, b) } else { (second, first, b, a) };
         let (k, o) = (usize::from(n), usize::from(n ^ 1));
         let newer = |m: &Motor, ms| m.t_status.is_some_and(|t| age(now, t) < ms);
+        if newer(other, FRESH_MS) {
+            self.silent.both(k, [me, other], mine, packs, now);
+        } else {
+            match self.silent.one(o, [other, me], [its, mine], packs, now) {
+                Some(Found::Stopped) if self.stopped.is_none() => self.stopped = Some(n ^ 1),
+                Some(Found::Works) => self.works = Some(n ^ 1),
+                _ => {}
+            }
+        }
         if let Some(turns) = self.turns.get_mut(o).filter(|_| !newer(other, SILENT_MS)) {
             *turns = 0;
         }
@@ -179,10 +203,17 @@ mod tests {
         /// A from the bus
         input: f32,
         silent: bool,
+        /// ms since its CAN wires were cut. It holds its command for 121 ms, then it obeys the PWM: 4 % each 20 ms
+        cut: Option<u32>,
         no_speed: bool,
     }
 
     impl Drive {
+        /// A from the bus
+        fn bus(&self) -> f32 {
+            FOC * self.current * self.duty
+        }
+
         fn step(&mut self, volts: f32, wind: f32) {
             let e = self.rpm / RPM_V / self.rpm_v;
             let on = self.duty_set > 0.0;
@@ -228,6 +259,14 @@ mod tests {
         noise: f32,
         loss: f32,
         random: u32,
+        /// A, all other loads, and the relative and absolute error of the sum of the packs
+        others: f32,
+        gain: f32,
+        zero: f32,
+        /// Part of the current that the packs on CAN give
+        seen: f32,
+        /// A, what the packs sent 100 times each second
+        packs: f32,
         sent: [Motor; 2],
         found: Option<u32>,
     }
@@ -250,6 +289,7 @@ mod tests {
                 start_amps: LIMIT,
                 input: 24.0,
                 silent: false,
+                cut: None,
                 no_speed: false,
             };
             Self {
@@ -262,6 +302,11 @@ mod tests {
                 noise: 0.0,
                 loss: 0.0,
                 random: 1,
+                others: 1.0,
+                gain: 1.0,
+                zero: 0.0,
+                seen: 1.0,
+                packs: 0.0,
                 sent: [Motor::default(); 2],
                 found: None,
             }
@@ -294,21 +339,32 @@ mod tests {
                 let commands = [self.m[0].command, self.m[1].command];
                 self.past.rotate_right(1);
                 self.past[0] = commands;
+                if self.now % 10 == 5 {
+                    let bus: f32 = self.m.iter().map(Drive::bus).sum();
+                    self.packs = (bus + self.others) * self.gain * self.seen + self.zero + 0.1 * self.noise * (self.now as f32).sin();
+                }
                 for n in 0..2 {
-                    if let Some((late, more)) = self.m[n].backup {
+                    if let Some(t) = &mut self.m[n].cut {
+                        *t += 1;
+                        if *t > 121 && self.now % 20 == 0 {
+                            let d = self.m[n].duty_set;
+                            self.m[n].duty_set = d + (self.past[30][n] - d).clamp(-0.04, 0.04);
+                        }
+                    } else if let Some((late, more)) = self.m[n].backup {
                         self.m[n].duty_set = self.past[late][n] + more;
                     } else if self.now % 10 == n as u32 {
                         self.m[n].duty_set = self.m[n].command;
                     }
                     self.m[n].step(self.volts, self.wind);
-                    if self.now % 20 == n as u32 * 7 && !self.m[n].silent && self.random() >= self.loss {
+                    if self.now % 20 == n as u32 * 7 && !self.m[n].silent && self.m[n].cut.is_none() && self.random() >= self.loss {
                         let m = self.m[n];
                         let on = m.current != 0.0;
                         let noise = if on { (self.random() * 2.0 - 1.0) * self.noise } else { 0.0 };
                         let current = ((m.current + noise) * 10.0).round() / 10.0;
                         let erpm = if m.no_speed || m.fault == Fault::Open { 0 } else { (m.rpm * 7.0) as i32 };
                         self.sent[n] = Motor { erpm, duty: m.duty, current, t_status: Some(self.now), ..Motor::default() };
-                        self.stop.on_status(n as u8, [&self.sent[0], &self.sent[1]], commands, self.now);
+                        (self.sent[n].current_in, self.sent[n].t_status4) = ((m.bus() * 10.0).round() / 10.0, Some(self.now));
+                        self.stop.on_status(n as u8, [&self.sent[0], &self.sent[1]], commands, Some(self.packs), self.now);
                     }
                 }
                 if self.found.is_none() && self.stop.stopped().is_some() {
@@ -601,6 +657,121 @@ mod tests {
                 w.good(1000, "it is back");
             });
         }
+    }
+
+    /// The errors of the packs and the other loads of world `k`
+    fn sums(w: &mut World, k: u32) {
+        (w.others, w.gain, w.zero) = ([0.7, 1.6, 2.2][k as usize % 3], [1.0, 0.97, 1.03][k as usize / 3 % 3], [0.0, -0.3, 0.3][k as usize / 9 % 3]);
+    }
+
+    #[test]
+    fn a_cut_can_wire_is_not_a_stop() {
+        for throttle in [0.2, 0.4, 0.6, 0.8, 1.0] {
+            for wind in [0.0, APPROACH, 25.0, 40.0] {
+                let count = core::cell::Cell::new(0);
+                good_worlds(wind, throttle, 0.05, |w| {
+                    let k = count.replace(count.get() + 1);
+                    sums(w, k);
+                    w.good(300, "both controllers send");
+                    w.m[k as usize % 2].cut = Some(0);
+                    // the step of the throttle comes before the silence, in it, or later
+                    w.good([0, 60, 130, 250, 1000][k as usize % 5], "the wire is cut");
+                    for c in [1.0, 0.3, 1.0, 0.0, 1.0, 0.55, 0.9, 0.5] {
+                        w.command([c; 2]);
+                        w.good(700, "the motor obeys the PWM");
+                    }
+                    // the packs give less: the controller without CAN keeps the limit that it has
+                    for input in [12.0, 24.0, 8.0, 24.0] {
+                        w.m[(k as usize + 1) % 2].input = input;
+                        w.good(300, "the limit of the live motor");
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_throttle_that_moves_with_a_cut_can_wire_is_not_a_stop() {
+        for wind in [APPROACH, 30.0] {
+            good_worlds(wind, 0.7, 0.05, |w| {
+                w.others = 0.7;
+                w.good(300, "both controllers send");
+                w.m[1].cut = Some(0);
+                for slew in [0.25f32, 0.5, 1.0, 2.5, 5.0] {
+                    for k in 0..800 {
+                        w.command([1.0 - ((k * 5) as f32 * slew / 1000.0 % 2.0 - 1.0).abs(); 2]);
+                        w.good(5, "throttle that moves");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_dead_controller_is_a_stop() {
+        for volts in [44.0, 37.0] {
+            for throttle in THROTTLES {
+                let (mut early, mut late) = (vec![], vec![]);
+                for k in 0..360 {
+                    let mut w = World::new(APPROACH, 0.9);
+                    (w.volts, w.noise, w.loss, w.random) = (volts, (k % 3) as f32 * 0.5, (k / 3 % 3) as f32 * 0.05, k);
+                    sums(&mut w, k / 9);
+                    w.good(500, "the climb");
+                    w.command([throttle; 2]);
+                    w.good(1000 + k % 40, "before the fault");
+                    let n = k as usize % 2;
+                    w.m[n].silent = true;
+                    let (a, b) = times(&mut w, n, Fault::Off);
+                    assert!(throttle < 1.0 || a.is_some_and(|t| t <= 500), "{volts} V, {throttle}: {a:?}");
+                    assert!(a.is_some() || b.is_some_and(|t| t <= 1000), "{volts} V, {throttle}: {a:?} {b:?}");
+                    early.extend(a);
+                    late.extend(b);
+                }
+                let max = |v: &[u32]| v.iter().copied().max().unwrap_or(0);
+                println!(
+                    "silent, {volts} V, {throttle}: after the stop {} found, {} ms, after the throttle opens {} found, {} ms",
+                    early.len(),
+                    max(&early),
+                    late.len(),
+                    max(&late)
+                );
+            }
+        }
+    }
+
+    /// A pack on a cut CAN cable gives power that the autopilot does not see
+    #[test]
+    fn a_hidden_pack_does_not_stop_a_motor() {
+        for seen in [0.5, 0.67] {
+            for known in [false, true] {
+                good_worlds(APPROACH, 0.8, 0.05, |w| {
+                    w.others = 1.6;
+                    w.good(300, "all packs send");
+                    w.seen = seen;
+                    if known {
+                        w.stop.distrust();
+                    } else {
+                        w.good(400, "both controllers send");
+                    }
+                    w.m[0].cut = Some(0);
+                    w.good(1500, "a hidden pack");
+                    w.command([1.0; 2]);
+                    w.good(1500, "full throttle");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_motor_on_the_pwm_is_told() {
+        let mut w = World::new(APPROACH, 0.8);
+        w.good(500, "both controllers send");
+        w.m[1].cut = Some(0);
+        w.good(1000, "it obeys the PWM");
+        assert_eq!((w.stop.take_works(), w.stop.take_works()), (Some(1), None));
+        // the controller stops later
+        w.m[1].fault = Fault::Off;
+        assert!(w.time(1000).is_some_and(|t| t <= 300));
     }
 
     #[test]

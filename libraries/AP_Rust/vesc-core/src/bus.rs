@@ -7,7 +7,7 @@
 use crate::faults::Faults;
 use crate::motors::MOTORS;
 use crate::packs::{News, Packs, Total, COOL_MS, HOT_MS};
-use crate::stop::Stop;
+use crate::stop::{Stop, FRESH_MS, SILENT_MS};
 use crate::supply::{self, Controller, State, Supply};
 use crate::winch::{self, End, Winch};
 use crate::{age, Lasting};
@@ -87,7 +87,7 @@ pub enum What {
     WinchPack = 17,
     /// The controller or the main loop was silent
     WinchStopped = 18,
-    /// Motor `n` has no current, or it is blocked
+    /// Motor `n` has no current, or it is blocked. `value` is 1 when its controller is silent: the packs do not give its current
     MotorStopped = 19,
     /// All motor controllers are silent, but the bus has power: they work with the PWM
     PwmOnly = 20,
@@ -97,6 +97,8 @@ pub enum What {
     PackHot = 22,
     /// Heat reduces the power of all packs that carry the bus. `n` is 1 when a pickup is under way, `value` is the warmest cell
     AllHot = 23,
+    /// The controller of motor `n` is silent, but the motor takes its power: it obeys the PWM
+    MotorPwm = 24,
 }
 
 /// `id` is the CAN ID of the pack or the motor controller
@@ -276,7 +278,12 @@ impl Bus {
         } else {
             return;
         };
-        self.stop.on_status(n, [a, b], commands, now);
+        if self.packs.hidden(now) {
+            self.stop.distrust();
+        }
+        let winch = self.status.get(self.winch.id()).filter(|m| m.t_status4.is_some_and(|t| age(now, t) < FRESH_MS));
+        let packs = self.packs.current(now).map(|i| i - winch.map_or(0.0, |m| m.current_in));
+        self.stop.on_status(n, [a, b], commands, packs, now);
     }
 
     /// The next frame to send, or `None`. Motor commands are in [`crate::motors`].
@@ -315,10 +322,14 @@ impl Bus {
         self.watch_motors(now);
         if let Some((n, id)) = self.stop.stopped().and_then(|n| Some((n, *self.ids.get(usize::from(n))?))) {
             if !core::mem::replace(&mut self.stop_told, true) {
-                self.events.push(Event { what: What::MotorStopped, id, n, value: 0 });
+                let silent = self.status.get(id).is_none_or(|m| m.t_status.is_none_or(|t| age(now, t) >= SILENT_MS));
+                self.events.push(Event { what: What::MotorStopped, id, n, value: silent.into() });
             }
         } else {
             self.stop_told = false;
+        }
+        if let Some((n, id)) = self.stop.take_works().and_then(|n| Some((n, *self.ids.get(usize::from(n))?))) {
+            self.events.push(Event { what: What::MotorPwm, id, n, value: 0 });
         }
         self.watch_winch(limits, now);
         alarm = alarm.max(self.watch_power(limits, now));

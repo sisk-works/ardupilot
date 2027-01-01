@@ -165,11 +165,12 @@ enum ap_vesc_what {
     AP_VESC_WINCH_FULL,         // the hook is at the reel
     AP_VESC_WINCH_PACK,         // id is the pack that came into the bay
     AP_VESC_WINCH_STOPPED,      // the controller or the main loop was silent
-    AP_VESC_MOTOR_STOPPED,      // it has no current, or it is blocked
+    AP_VESC_MOTOR_STOPPED,      // it has no current, or it is blocked. value is 1 when its controller is silent
     AP_VESC_PWM_ONLY,           // all motor controllers are silent, but the bus has power
     AP_VESC_PACK_WARM,          // it came in the air and is not ready. value is the warmest cell in 0.1 C, 0 = no cell data
     AP_VESC_PACK_HOT,           // heat reduces its power, but not the one of all packs. value is the warmest cell in 0.1 C
     AP_VESC_ALL_HOT,            // heat reduces the power of all packs. n is 1 when a pickup is under way, value as above
+    AP_VESC_MOTOR_PWM,          // the controller is silent, but the motor takes its power: it obeys the PWM
 };
 
 typedef struct {

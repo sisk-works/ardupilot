@@ -12,6 +12,7 @@
 //! The list `aboard` has the serial numbers of the packs that are in the
 //! aircraft. A pack that was silent for a long time and comes back is not new.
 
+use crate::stop::FRESH_MS;
 use crate::{age, Lasting};
 use vesc_can::monitor::{Pack, Packs as Table, Share};
 use vesc_can::{cmd, Frame, PackState, PACK_MAX, PEER_AGE_MS};
@@ -317,6 +318,20 @@ impl Packs {
     #[must_use]
     pub fn carries(&self, serial: u32, now: u32) -> bool {
         self.table.iter().any(|p| p.carries(now) && p.share.is_some_and(|s| s.serial == serial))
+    }
+
+    /// A pack that carried the bus is silent and did not say that it leaves. It can still give power
+    #[must_use]
+    pub fn hidden(&self, now: u32) -> bool {
+        self.known.iter().flatten().any(|k| k.carried.is_some() && !k.announced && k.silent(now))
+    }
+
+    /// A, all packs together. `None`: no pack carries the bus, or a value is old
+    #[must_use]
+    pub fn current(&self, now: u32) -> Option<f32> {
+        let shares = || self.table.iter().filter_map(|p| p.share).filter(|s| age(now, s.t) < PEER_AGE_MS);
+        let good = shares().any(|s| s.carries(now)) && shares().all(|s| !s.carries(now) || age(now, s.t) < FRESH_MS);
+        good.then(|| shares().map(|s| s.i_bus).sum())
     }
 
     /// A pack in its dock that has a fault

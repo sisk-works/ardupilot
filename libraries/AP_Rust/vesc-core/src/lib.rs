@@ -3,6 +3,7 @@
 //! - [`motors`]: timing of motor commands, and who may send them
 //! - [`faults`]: asks the motor controllers for their fault code
 //! - [`stop`]: finds the stop of one of two motors
+//! - [`silent`]: the same for a motor whose controller is silent
 //! - [`supply`]: a bus without a pack: is it dead, or is the CAN cable cut?
 //! - [`packs`]: which pack is in which battery slot, lost packs, the sum of the packs
 //! - [`winch`]: a winch with a motor controller of its own
@@ -18,6 +19,7 @@ pub mod bus;
 pub mod faults;
 pub mod motors;
 pub mod packs;
+pub mod silent;
 pub mod stop;
 pub mod supply;
 pub mod winch;

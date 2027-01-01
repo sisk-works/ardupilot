@@ -73,6 +73,14 @@ struct World {
     /// Command of both motors, and motors that do not turn
     throttle: f32,
     stopped: Vec<u8>,
+    /// Motors with this controller work, but their CAN wires are cut
+    cut: Vec<u8>,
+    /// The packs on CAN and the hidden ones give the current of the motors, the winch and 1 A. They do not when this is false
+    balance: bool,
+    /// The same number of packs gives power and is not on CAN
+    hidden: f32,
+    /// A from the bus for the winch
+    reel_amps: f32,
     /// The packs send no voltage
     no_volts: bool,
     fault: u8,
@@ -95,6 +103,10 @@ impl World {
             v_in: 0.0,
             throttle: 0.0,
             stopped: vec![],
+            cut: vec![],
+            balance: false,
+            hidden: 0.0,
+            reel_amps: 0.0,
             no_volts: false,
             fault: 0,
             events: vec![],
@@ -106,6 +118,12 @@ impl World {
         for _ in 0..ms {
             self.now = self.now.wrapping_add(1);
             let now = self.now;
+            let amps = self.throttle.powi(2) * 24.0;
+            if self.balance {
+                let motors = [1, 2].iter().filter(|id| !self.stopped.contains(id)).count() as f32;
+                let part = (motors * amps + self.reel_amps + 1.0) / (self.packs.len() as f32 + self.hidden);
+                self.packs.iter_mut().for_each(|p| p.amps = part);
+            }
             if now % 10 == 0 {
                 for p in &self.packs {
                     self.bus.receive(&p.share(), now);
@@ -127,10 +145,12 @@ impl World {
                 }
             }
             if now % 20 == 0 {
-                for id in &self.motors {
+                for id in self.motors.iter().filter(|id| !self.cut.contains(id)) {
                     let duty = if self.stopped.contains(id) { 0.0 } else { self.throttle };
                     let rpm = (10_000.0 + duty * 60_000.0) as i32;
                     self.bus.receive(&Frame::new(cmd::STATUS, *id).bytes(&rpm.to_be_bytes()).i16(duty * 60.0, 10.0).i16(duty, 1000.0), now);
+                    let amps = if duty > 0.0 { amps } else { 0.0 };
+                    self.bus.receive(&Frame::new(cmd::STATUS_4, *id).i16(40.0, 10.0).i16(50.0, 10.0).i16(amps, 10.0).i16(0.0, 1.0), now);
                     self.bus.watch_stop(*id, Some([self.throttle; 2]), now);
                     if self.v_in > 0.0 {
                         self.bus.receive(&Frame::new(cmd::STATUS_5, *id).bytes(&[0; 4]).i16(self.v_in, 10.0).bytes(&[0; 2]), now);
@@ -432,6 +452,72 @@ fn one_motor_stops() {
     assert_eq!(w.bus.stopped(), None);
 }
 
+/// The climb with a silent motor controller
+fn silent(change: impl Fn(&mut World)) -> World {
+    let mut w = flying();
+    (w.throttle, w.balance) = (1.0, true);
+    w.run(1000);
+    w.take();
+    change(&mut w);
+    w.run(500);
+    w
+}
+
+#[test]
+fn a_motor_with_a_dead_controller_stops() {
+    let mut w = silent(|w| (w.stopped, w.motors) = (vec![1], vec![2]));
+    assert_eq!((w.bus.stopped(), w.take()), (Some(0), vec![(What::MotorStopped, 1, 0)]));
+    w.run(1000);
+    assert_eq!(w.take(), [(What::MotorSilent, 1, 0)]);
+}
+
+#[test]
+fn a_motor_with_a_cut_can_wire_works() {
+    let mut w = silent(|w| w.cut = vec![1]);
+    w.run(1000);
+    assert_eq!((w.bus.stopped(), w.take()), (None, vec![(What::MotorPwm, 1, 0), (What::MotorSilent, 1, 0)]));
+}
+
+#[test]
+fn a_cut_can_cable_with_a_pack_is_not_a_stop() {
+    // one cut takes a motor controller and a pack away
+    let mut w = silent(|w| {
+        w.cut = vec![1];
+        w.packs.pop();
+        w.hidden = 1.0;
+    });
+    w.run(5000);
+    assert_eq!(w.bus.stopped(), None);
+    // the pack was away before. The sum does not fit to the motors
+    let mut w = silent(|w| {
+        w.packs.pop();
+        w.hidden = 1.0;
+        w.run(3000);
+        w.cut = vec![1];
+    });
+    w.run(5000);
+    assert_eq!(w.bus.stopped(), None);
+    // the pack is gone and gives nothing. The sum fits again
+    let w = silent(|w| {
+        w.packs.pop();
+        w.run(3000);
+        (w.stopped, w.motors) = (vec![1], vec![2]);
+    });
+    assert_eq!(w.bus.stopped(), Some(0));
+}
+
+#[test]
+fn the_current_of_the_winch_is_not_a_motor() {
+    let w = silent(|w| {
+        w.limits.winch = WINCH;
+        w.reel = Some(Reel { line: 0.0, speed: 0.0, stop: -100.0 });
+        w.reel_amps = 10.0;
+        w.run(200);
+        (w.stopped, w.motors) = (vec![1], vec![2]);
+    });
+    assert_eq!(w.bus.stopped(), Some(0));
+}
+
 #[test]
 fn a_fault_must_last() {
     let mut w = flying();
@@ -583,6 +669,7 @@ fn winch_status(w: &mut World, length: f32, speed: f32) {
     let rpm = ((speed * 10_000.0) as i32).to_be_bytes();
     let tacho = ((length * 1000.0) as i32).to_be_bytes();
     w.bus.receive(&Frame::new(cmd::STATUS, 3).bytes(&rpm).bytes(&[0; 4]), w.now);
+    w.bus.receive(&Frame::new(cmd::STATUS_4, 3).bytes(&[0; 4]).i16(w.reel_amps, 10.0).bytes(&[0; 2]), w.now);
     w.bus.receive(&Frame::new(cmd::STATUS_5, 3).bytes(&tacho).bytes(&[2, 48, 0, 0]), w.now);
 }
 
