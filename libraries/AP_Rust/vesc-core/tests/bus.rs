@@ -23,6 +23,8 @@ struct Pack {
     hot: bool,
     /// The latch does not open
     stuck: bool,
+    /// ms, it ignores a release
+    deaf: u32,
     /// ms since the release
     open: u32,
 }
@@ -41,6 +43,7 @@ impl Pack {
             ready: true,
             hot: false,
             stuck: false,
+            deaf: 0,
             open: 0,
         }
     }
@@ -125,6 +128,7 @@ impl World {
         for _ in 0..ms {
             self.now = self.now.wrapping_add(1);
             let now = self.now;
+            self.packs.iter_mut().for_each(|p| p.deaf = p.deaf.saturating_sub(1));
             for p in self.packs.iter_mut().filter(|p| p.stuck && p.leaving) {
                 // the times of the firmware
                 p.open += if p.state == PackState::Leave { 0 } else { 1 };
@@ -133,7 +137,7 @@ impl World {
                     1500..=1519 => PackState::Fault,
                     1520..=2079 => PackState::Check,
                     _ => {
-                        (p.open, p.leaving) = (0, false);
+                        (p.open, p.leaving, p.deaf) = (0, false, 10_000);
                         PackState::Sharing
                     }
                 };
@@ -206,6 +210,9 @@ impl World {
     fn answer(&mut self, f: &Frame) {
         if f.cmd() == Some(cmd::PACK_RELEASE) {
             let p = self.packs.iter_mut().find(|p| p.id == f.id()).unwrap();
+            if p.deaf > 0 {
+                return;
+            }
             p.state = if p.state == PackState::Sharing { PackState::Leave } else { PackState::Released };
             p.leaving = true;
         } else if let (3, Some(r)) = (f.id(), &mut self.reel) {
@@ -678,7 +685,7 @@ fn a_stuck_pack_gets_three_tries_and_then_no_pickup() {
     w.packs[0].stuck = true;
     assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
     assert_eq!(w.bus.winch_command(winch::action::RATE, 0.0, 1.0, w.now), winch::Answer::Waits);
-    w.run(12_000);
+    w.run(40_000);
     let events = w.take();
     let count = |what| events.iter().filter(|e| e.0 == what).count();
     assert_eq!((count(What::Released), count(What::WinchOut), count(What::NoPickup)), (3, 0, 1));
@@ -706,7 +713,8 @@ fn the_second_try_works() {
     assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
     w.run(3000);
     w.packs[0].stuck = false;
-    w.run(300);
+    w.run(10_300);
+    assert_eq!(w.packs[0].state, PackState::Released);
     w.packs.remove(0);
     w.run(1500);
     assert_eq!(w.bus.bay(), Bay::Free);

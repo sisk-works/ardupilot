@@ -15,9 +15,10 @@ use vesc_can::PackState;
 pub const TRIES: u8 = 3;
 /// A released pack that still sends after this time is in its bay
 pub const STAY_MS: u32 = 3000;
-/// The pack needs some time until it carries the bus again. Then the next try comes
-pub const PAUSE_MS: u32 = 500;
-/// It does not come back to work
+/// The next try comes when the pack carried the bus for this time. For 10 s the pack ignores a release, because its
+/// firmware still has the fault of the latches
+pub const PAUSE_MS: u32 = 10_500;
+/// It does not come back to work. It needs about 0.6 s
 pub const LATE_MS: u32 = 8000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,6 +74,8 @@ pub struct Watch {
     tries: u8,
     serial: u32,
     t: u32,
+    /// Since this time the pack carries the bus again
+    back: Option<u32>,
 }
 
 impl Watch {
@@ -98,7 +101,7 @@ impl Watch {
     /// A release started. `again`: it is one more try
     pub fn start(&mut self, serial: u32, again: bool, now: u32) {
         let tries = if again { self.tries.saturating_add(1) } else { 1 };
-        *self = Self { bay: Bay::Waits, step: Step::Release, tries, serial, t: now };
+        *self = Self { bay: Bay::Waits, step: Step::Release, tries, serial, t: now, back: None };
     }
 
     /// The mission needs a free bay, and no release can start
@@ -109,7 +112,7 @@ impl Watch {
     /// The pack did not open its latches, or it is still there
     fn failed(&mut self, armed: bool, now: u32) -> Do {
         if armed && self.tries < TRIES {
-            (self.step, self.t) = (Step::Pause, now);
+            (self.step, self.t, self.back) = (Step::Pause, now, None);
             return Do::Tell;
         }
         // on the ground a person takes the pack
@@ -152,10 +155,14 @@ impl Watch {
             }
             // on the ground a person takes the pack
             Step::Pause if !armed => *self = Self::default(),
-            Step::Pause => {
-                if age(now, self.t) >= PAUSE_MS && seen.is_some_and(|s| s.carries) {
+            Step::Pause if seen.is_some_and(|s| s.carries) => {
+                if age(now, *self.back.get_or_insert(now)) >= PAUSE_MS {
                     return Do::Again;
                 }
+                self.t = now;
+            }
+            Step::Pause => {
+                self.back = None;
                 if age(now, self.t) >= LATE_MS {
                     self.tries = TRIES;
                     return self.failed(armed, now);
