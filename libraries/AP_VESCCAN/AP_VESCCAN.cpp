@@ -174,6 +174,14 @@ const AP_Param::GroupInfo AP_VESCCAN::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("BUS_MIN", 18, AP_VESCCAN, _bus_min, 0),
 
+    // @Param: PWR_FULL
+    // @DisplayName: VESC power for full throttle
+    // @Description: In flight a pack can be released only when the other packs report that they can give this power. The load at the time of the release can be much less than the load of the pickup. 0 compares only with the load at the time of the release
+    // @Units: W
+    // @Range: 0 50000
+    // @User: Standard
+    AP_GROUPINFO("PWR_FULL", 19, AP_VESCCAN, _full_power, 0),
+
     AP_GROUPEND
 };
 
@@ -310,6 +318,7 @@ ap_vesc_limits AP_VESCCAN::limits() const
     l.v_min = MAX(_bus_min.get(), 0);
     l.measured = _bus_battery > 0;
     l.power = MAX(_low_power.get(), 0);
+    l.full = MAX(_full_power.get(), 0);
     l.packs = constrain_int16(_min_packs, 0, 20);
     l.slots = _num_slots;
     l.armed = hal.util->get_soft_armed();

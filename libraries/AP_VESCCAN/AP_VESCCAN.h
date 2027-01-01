@@ -189,6 +189,7 @@ private:
     AP_Int8 _options;
     AP_Int8 _min_packs;
     AP_Float _low_power;
+    AP_Float _full_power;
     AP_Int8 _winch_can_id;
     AP_Float _winch_steps;
     AP_Float _winch_amps;
