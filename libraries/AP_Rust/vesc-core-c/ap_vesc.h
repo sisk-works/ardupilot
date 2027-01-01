@@ -165,7 +165,7 @@ enum ap_vesc_what {
     AP_VESC_WINCH_FULL,         // the hook is at the reel
     AP_VESC_WINCH_PACK,         // id is the pack that came into the bay
     AP_VESC_WINCH_STOPPED,      // the controller or the main loop was silent
-    AP_VESC_MOTOR_STOPPED,      // it does not turn as its command says
+    AP_VESC_MOTOR_STOPPED,      // it has no current, or it is blocked
     AP_VESC_PWM_ONLY,           // all motor controllers are silent, but the bus has power
     AP_VESC_PACK_WARM,          // it came in the air and is not ready. value is the warmest cell in 0.1 C, 0 = no cell data
     AP_VESC_PACK_HOT,           // heat reduces its power, but not the one of all packs. value is the warmest cell in 0.1 C

@@ -87,7 +87,7 @@ pub enum What {
     WinchPack = 17,
     /// The controller or the main loop was silent
     WinchStopped = 18,
-    /// Motor `n` does not turn as its command says
+    /// Motor `n` has no current, or it is blocked
     MotorStopped = 19,
     /// All motor controllers are silent, but the bus has power: they work with the PWM
     PwmOnly = 20,

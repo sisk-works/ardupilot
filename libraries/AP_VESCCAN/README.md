@@ -183,13 +183,33 @@ EKF. The pitch holds the airspeed.
 
 ## Stop of one motor
 
-The driver compares the speed, the duty cycle and the current of two motors. A motor that loses its
-speed below what its duty cycle gives, while the other one runs, is stopped. It finds this in 0.06 to
-0.2 s with status frames at 50 Hz and much throttle. These are not a stop: a throttle command of
-zero, a silent controller, and a frame without a speed value.
+The driver finds the stop from the motor current in the status frames. Both motors get the same command
+in the same air, so the live motor shows the current that the other one must have:
 
-With little throttle (about 35 % in the simulation) the air turns the stopped propeller nearly as
-fast as the live one turns. No thrust is missing then, so the driver finds the stop when the throttle goes up.
+| The live motor has | The other motor is stopped when it has |
+|---|---|
+| 5 A or more | less than 2 A, or less than 20 % of the duty cycle of the live motor (it is blocked) |
+| 15 A or more, when the other motor is as fast | the same. So it finds the loss of a propeller |
+
+Four status frames in series must show this. At 50 Hz the driver finds the stop in 0.06 to 0.2 s. The loss
+of a propeller can need 0.4 s when the current has noise of 1 A. The time is the same when the throttle
+opens after the stop.
+
+With little throttle the air turns the propellers and the live motor also has no current. No thrust is
+missing then, and the driver finds the stop when the throttle goes up. With a propeller 12x8, 250 rpm for
+each volt, 44 V and 18.3 m/s the live motor has 5 A from 52 % of throttle (calculated).
+
+These are not a stop:
+
+- a throttle command of zero, a silent controller, or a frame without a speed value
+- two motors without current, for example when the battery is cut
+- a command that is less than 90 % of the command of the other motor
+- a command that falls faster than 25 % in 1 s, until the fall ends
+- a motor that did not run since both stood still, for 1 s. So one motor can start later than the other
+
+The values fit motors with an idle current of less than 2 A. Use `SCHED_LOOP_RATE` 200: in the simulation of
+the motors, large steps of the command at 50 Hz looked like a stop one time, at 40 m/s and with two motors
+that were 10 % different.
 
 The message is `VESC: motor 1 (ID 1) stopped`. With `MSTOP_BANK` more than 0 ArduPlane also
 does this, for the throttle functions 73 (left) and 74 (right):

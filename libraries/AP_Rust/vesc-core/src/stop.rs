@@ -1,41 +1,54 @@
-//! Finds the stop of one of two motors from their status frames.
+//! Finds the stop of one of two motors from the current in their status frames.
 //!
-//! Both motors get nearly the same command in the same air, so each one is the
-//! measure for the other one. A stopped motor does not have zero speed: the air
-//! turns its propeller. The signs of a stop, compared with the other motor:
+//! Both motors get the same command in the same air, from the same bus. So the
+//! live motor shows the current that the other one must have. The stopped motor:
 //!
-//! - the speed is lower than [`SPEED`], and
-//! - the duty cycle is lower than [`DUTY`], or the motor has no current. A
-//!   controller that is off can report the voltage of the turning motor as duty.
+//! | Fault | Current | Duty cycle | Speed |
+//! |---|---|---|---|
+//! | the controller is off, or a wire is open | zero | any | from the air, or not known |
+//! | the propeller is lost | idle | as the live motor | as the live motor or more |
+//! | the motor is blocked | up to the limit | near zero | any |
 //!
-//! So a missing speed value alone is not a stop. No decision is possible when a
-//! controller is silent, for example when it works with the PWM.
+//! With little throttle the air turns the propellers. Then the live motor also
+//! has nearly no current, no thrust is missing, and the stop shows when the
+//! throttle opens.
+//!
+//! A motor without current that is as fast as the other one is not always the bad
+//! one: damage can give the other one too much current. So this needs more
+//! current in the live motor, see [`AMPS_FAST`].
+//!
+//! One motor alone is no measure: 3 % error in its speed for each volt is an
+//! error of 10 A at half throttle.
 
 use crate::age;
 use vesc_can::motor::Motor;
 
-/// Part of the speed that the command must give
-pub const SPEED: f32 = 0.9;
-/// Part of the duty cycle that the command must give
-pub const DUTY: f32 = 0.75;
-/// Part of the motor current that the command must give, when the other motor has more than [`AMPS`]
-pub const CURRENT: f32 = 0.2;
+/// A, a stopped motor has less. The idle current of a 300 g motor without propeller is 1.2 A
+pub const STOPPED: f32 = 2.0;
+/// A, the live motor must have this. A 12 inch propeller then gives about 3 N, so a stop below it is no danger
 pub const AMPS: f32 = 5.0;
-/// Lower commands do not count: the motors turn slowly, and a stop is not a danger
-pub const COMMAND: f32 = 0.2;
-/// Largest ratio between the two commands
-pub const RATIO: f32 = 1.5;
-/// The commands must be there for this time, so that a motor that starts is not a stop
-pub const HELD_MS: u32 = 1000;
+/// A, the same when the other motor is as fast. Each good motor then has more than [`STOPPED`]
+pub const AMPS_FAST: f32 = 15.0;
+/// Speeds or commands are equal from this part
+pub const NEAR: f32 = 0.9;
+/// Part of the duty cycle of the live motor. A blocked motor has less: the current is at its limit
+pub const BLOCKED: f32 = 0.2;
+/// Fall of the command between two frames, 25 % in 1 s. In a faster fall a good motor can have no current
+pub const FALL: f32 = 0.005;
+/// Electrical rpm. Above it a motor turns and is not in its start. A VESC leaves the start at 3500
+pub const TURNS: u32 = 4000;
 /// Two status frames at 50 Hz can be lost
 pub const FRESH_MS: u32 = 70;
 /// Status frames in series that show the stop, 80 ms
 pub const FRAMES: u8 = 4;
+/// The same for a motor that did not run since both stood still, 1 s. One can start later than the other
+pub const START_FRAMES: u8 = 50;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stop {
-    /// Start of the time with a command to both motors
-    held: Option<u32>,
+    /// Commands at the last status of each motor
+    last: [f32; 2],
+    ran: [bool; 2],
     count: [u8; 2],
     stopped: Option<u8>,
 }
@@ -53,27 +66,28 @@ impl Stop {
 
     /// Motor `n` sent its status 1. `commands` are the throttles that go to the motors now, 0 when not armed.
     pub fn on_status(&mut self, n: u8, motors: [&Motor; 2], commands: [f32; 2], now: u32) {
-        let [a, b] = commands;
-        let ratio = if b > 0.0 { a / b } else { 0.0 };
-        if self.stopped.is_some() || !(a >= COMMAND && b >= COMMAND && (1.0 / RATIO..=RATIO).contains(&ratio)) {
-            (self.held, self.count) = (None, [0; 2]);
-            return;
+        let speed = |m: &Motor| m.erpm.unsigned_abs();
+        if commands.iter().all(|c| *c <= 0.0) && motors.iter().all(|m| speed(m) < TURNS) {
+            self.ran = [false; 2];
         }
-        let held = age(now, *self.held.get_or_insert(now)) >= HELD_MS;
+        let ([first, second], [a, b]) = (motors, commands);
+        let (me, other, mine, its) = if n == 0 { (first, second, a, b) } else { (second, first, b, a) };
+        let k = usize::from(n);
+        let (Some(last), Some(ran), Some(count)) = (self.last.get_mut(k), self.ran.get_mut(k), self.count.get_mut(k)) else { return };
+        let falls = mine < core::mem::replace(last, mine) - FALL;
         let fresh = |m: &Motor| m.t_status.is_some_and(|t| age(now, t) < FRESH_MS);
-        let [first, second] = motors;
-        let (me, other, share) = if n == 0 { (first, second, ratio) } else { (second, first, 1.0 / ratio) };
-        // two motors at the limit of the current are equal, also when one has the higher command
-        let share = share.min(1.0);
-        let slow = me.erpm.unsigned_abs() as f32 <= other.erpm.unsigned_abs() as f32 * share * SPEED;
-        let no_current = other.current >= AMPS && me.current <= other.current * share * CURRENT;
-        let weak = no_current || me.duty.abs() <= other.duty.abs() * share * DUTY;
-        // two motors at zero show nothing
-        let turns = other.erpm != 0 && other.duty.abs() >= COMMAND / 2.0;
-        let Some(count) = self.count.get_mut(usize::from(n)) else { return };
-        *count = if held && fresh(me) && fresh(other) && turns && slow && weak { count.saturating_add(1) } else { 0 };
-        if *count >= FRAMES {
-            self.stopped = Some(n);
+        let fast = speed(me) as f32 >= speed(other) as f32 * NEAR;
+        let live = speed(other) >= TURNS && other.current >= if fast { AMPS_FAST } else { AMPS };
+        if self.stopped.is_some() || falls || !(mine > 0.0 && mine >= its * NEAR && fresh(me) && fresh(other) && live) {
+            *count = 0;
+        } else if me.current.abs() >= STOPPED && me.duty.abs() >= other.duty.abs() * BLOCKED {
+            *count = 0;
+            *ran |= speed(me) >= TURNS;
+        } else {
+            *count = count.saturating_add(1);
+            if *count >= if *ran { FRAMES } else { START_FRAMES } {
+                self.stopped = Some(n);
+            }
         }
     }
 }
@@ -82,132 +96,460 @@ impl Stop {
 mod tests {
     use super::*;
 
-    /// Two motors with status frames at 50 Hz. The left one can have a fault
+    /// Motor: 250 rpm for each volt, 76 mOhm between two phases, 1 A idle, 14 poles. The current of a VESC
+    /// is the amplitude in one phase, and its duty cycle the voltage between two phases.
+    const RPM_V: f32 = 250.0;
+    const FOC: f32 = 0.866;
+    const OHM: f32 = 0.076 * FOC;
+    /// Nm for each A of a VESC
+    const NM_A: f32 = FOC * 9.549 / RPM_V;
+    const IDLE: f32 = 1.0 / FOC;
+    /// kg m², motor and propeller, and the motor alone. Estimates
+    const INERTIA: f32 = 2.2e-4;
+    const ROTOR: f32 = 0.7e-4;
+    /// A, limits of the motor
+    const LIMIT: f32 = 40.0;
+    const BRAKE: f32 = 10.0;
+
+    /// Nm of a propeller 12x8 at the revolutions per second and the airspeed. Linear fit of the table of APC
+    fn propeller(n: f32, wind: f32) -> f32 {
+        let flat = 0.046 * n * n;
+        let falls = 0.090 * n * n - 0.098 * n * wind / 0.305;
+        1.225 * 0.305f32.powi(5) / core::f32::consts::TAU * flat.min(falls)
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Fault {
+        None,
+        /// The controller is off. It reports the voltage of the turning motor as duty cycle
+        Off,
+        /// The same, but it reports zero
+        Dark,
+        /// A wire is open: the controller works, no current flows, and the speed is not known
+        Open,
+        NoPropeller,
+        Blocked,
+    }
+    const FAULTS: [Fault; 5] = [Fault::Off, Fault::Dark, Fault::Open, Fault::NoPropeller, Fault::Blocked];
+
+    #[derive(Clone, Copy, Debug)]
+    struct Drive {
+        command: f32,
+        /// What the controller works with. It gets a new command each 10 ms
+        duty_set: f32,
+        /// Its own input when it has no commands from the bus: this much later and more
+        backup: Option<(usize, f32)>,
+        rpm: f32,
+        current: f32,
+        duty: f32,
+        fault: Fault,
+        /// Difference from the data of the maker
+        rpm_v: f32,
+        load: f32,
+        /// Nm, damage of the motor
+        friction: f32,
+        /// ms until a motor that stands still starts
+        start: u32,
+        /// A from the bus
+        input: f32,
+        silent: bool,
+        no_speed: bool,
+    }
+
+    impl Drive {
+        fn step(&mut self, volts: f32, wind: f32) {
+            let e = self.rpm / RPM_V / self.rpm_v;
+            let on = self.duty_set > 0.0;
+            if on && self.rpm < 500.0 && self.start > 0 {
+                self.start -= 1;
+                (self.current, self.duty) = (2.0, 0.01);
+                return;
+            }
+            (self.current, self.duty) = match self.fault {
+                Fault::Off => (0.0, e / volts),
+                Fault::Dark => (0.0, 0.0),
+                Fault::Open => (0.0, self.duty_set),
+                _ if !on => (0.0, e / volts),
+                _ => {
+                    let i = ((self.duty_set * volts - e) / OHM).clamp(-BRAKE, LIMIT).min(self.input / FOC / self.duty.max(0.05));
+                    (i, (e + i * OHM) / volts)
+                }
+            };
+            let (load, inertia) = match self.fault {
+                Fault::NoPropeller => (0.0, ROTOR),
+                _ => (propeller(self.rpm / 60.0, wind) * self.load, INERTIA),
+            };
+            let idle = IDLE * (self.rpm / 100.0).min(1.0);
+            let torque = (self.current - idle) * NM_A - load - self.friction * (self.rpm / 100.0).min(1.0);
+            self.rpm = (self.rpm + torque / inertia * 9.549 * 0.001).max(0.0);
+            if self.fault == Fault::Blocked {
+                self.rpm = 0.0;
+            }
+        }
+    }
+
+    /// Two motors with status frames at 50 Hz
     struct World {
         now: u32,
         stop: Stop,
-        command: [f32; 2],
-        /// rad/s, part of the full speed
-        speed: [f32; 2],
-        dead: [bool; 2],
-        silent: [bool; 2],
-        no_speed: [bool; 2],
-        /// A controller that is off reports the voltage of the motor as duty
-        back_emf: bool,
-        m: [Motor; 2],
+        m: [Drive; 2],
+        volts: f32,
+        wind: f32,
+        /// Commands of the last 200 ms
+        past: [[f32; 2]; 200],
+        /// Largest error of the current in A, and part of the frames that is lost
+        noise: f32,
+        loss: f32,
+        random: u32,
+        sent: [Motor; 2],
         found: Option<u32>,
     }
 
-    /// Speed of a propeller in the wind without a motor, part of the full speed
-    const WIND: f32 = 0.45;
-
     impl World {
-        fn new() -> Self {
-            let mut w = Self {
+        /// Two motors that stand still on the ground
+        fn ground() -> Self {
+            let drive = Drive {
+                command: 0.0,
+                duty_set: 0.0,
+                backup: None,
+                rpm: 0.0,
+                current: 0.0,
+                duty: 0.0,
+                fault: Fault::None,
+                rpm_v: 1.0,
+                load: 1.0,
+                friction: 0.0,
+                start: 200,
+                input: 24.0,
+                silent: false,
+                no_speed: false,
+            };
+            Self {
                 now: u32::MAX - 2500,
                 stop: Stop::default(),
-                command: [0.5; 2],
-                speed: [0.0; 2],
-                dead: [false; 2],
-                silent: [false; 2],
-                no_speed: [false; 2],
-                back_emf: false,
-                m: [Motor::default(); 2],
+                m: [drive; 2],
+                volts: 44.0,
+                wind: 0.0,
+                past: [[0.0; 2]; 200],
+                noise: 0.0,
+                loss: 0.0,
+                random: 1,
+                sent: [Motor::default(); 2],
                 found: None,
-            };
-            w.run(3000);
-            assert_eq!(w.found, None);
+            }
+        }
+
+        /// In flight after a climb
+        fn new(wind: f32, throttle: f32) -> Self {
+            let mut w = Self::ground();
+            w.wind = wind;
+            w.command([0.9; 2]);
+            w.run(1500);
+            w.command([throttle; 2]);
+            w.run(1500);
             w
+        }
+
+        fn command(&mut self, c: [f32; 2]) {
+            self.m.iter_mut().zip(c).for_each(|(m, c)| m.command = c);
+        }
+
+        /// 0 to 1
+        fn random(&mut self) -> f32 {
+            self.random = self.random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (self.random >> 8) as f32 / 16_777_216.0
         }
 
         fn run(&mut self, ms: u32) {
             for _ in 0..ms {
                 self.now = self.now.wrapping_add(1);
+                let commands = [self.m[0].command, self.m[1].command];
+                self.past.rotate_right(1);
+                self.past[0] = commands;
                 for n in 0..2 {
-                    let duty = if self.dead[n] { 0.0 } else { self.command[n] };
-                    let to = if duty > 0.0 { 0.2 + 0.8 * duty } else { WIND };
-                    // the motor is faster than the drag of the propeller
-                    let time = if to > self.speed[n] { 100.0 } else { 300.0 };
-                    self.speed[n] += (to - self.speed[n]) / time;
-                    if self.now % 20 == n as u32 * 7 && !self.silent[n] {
-                        let erpm = if self.no_speed[n] { 0 } else { (self.speed[n] * 70_000.0) as i32 };
-                        let duty = if self.dead[n] && self.back_emf { self.speed[n] } else { duty };
-                        let current = if self.dead[n] { 0.0 } else { 60.0 * self.command[n] * self.command[n] };
-                        self.m[n] = Motor { erpm, duty, current, t_status: Some(self.now), ..Motor::default() };
-                        self.stop.on_status(n as u8, [&self.m[0], &self.m[1]], self.command, self.now);
+                    if let Some((late, more)) = self.m[n].backup {
+                        self.m[n].duty_set = self.past[late][n] + more;
+                    } else if self.now % 10 == n as u32 {
+                        self.m[n].duty_set = self.m[n].command;
+                    }
+                    self.m[n].step(self.volts, self.wind);
+                    if self.now % 20 == n as u32 * 7 && !self.m[n].silent && self.random() >= self.loss {
+                        let m = self.m[n];
+                        let on = m.current != 0.0;
+                        let noise = if on { (self.random() * 2.0 - 1.0) * self.noise } else { 0.0 };
+                        let current = ((m.current + noise) * 10.0).round() / 10.0;
+                        let erpm = if m.no_speed || m.fault == Fault::Open { 0 } else { (m.rpm * 7.0) as i32 };
+                        self.sent[n] = Motor { erpm, duty: m.duty, current, t_status: Some(self.now), ..Motor::default() };
+                        self.stop.on_status(n as u8, [&self.sent[0], &self.sent[1]], commands, self.now);
                     }
                 }
                 if self.found.is_none() && self.stop.stopped().is_some() {
                     self.found = Some(self.now);
+                    return;
                 }
             }
         }
 
         /// ms until the stop is found
-        fn time(&mut self) -> Option<u32> {
+        fn time(&mut self, ms: u32) -> Option<u32> {
             let t = self.now;
-            self.run(2000);
+            self.run(ms);
             self.found.map(|f| f.wrapping_sub(t))
+        }
+
+        fn good(&mut self, ms: u32, what: &str) {
+            self.run(ms);
+            let [a, b] = &self.sent;
+            assert_eq!(
+                self.found, None,
+                "{what}: wind {}, commands {:?}, motor 1: {} erpm, {:.1} A, {:.2}, motor 2: {} erpm, {:.1} A, {:.2}",
+                self.wind, self.past[0], a.erpm, a.current, a.duty, b.erpm, b.current, b.duty
+            );
+        }
+    }
+
+    const APPROACH: f32 = 18.3;
+    const THROTTLES: [f32; 9] = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 1.0];
+
+    /// Time after the fault. When it was not found in 1 s the throttle opens: time after this
+    fn times(w: &mut World, n: usize, fault: Fault) -> (Option<u32>, Option<u32>) {
+        w.good(0, "before the fault");
+        w.m[n].fault = fault;
+        let early = w.time(1000);
+        w.command([1.0; 2]);
+        let late = if early.is_none() { w.time(3000) } else { None };
+        assert!(w.found.is_none() || w.stop.stopped() == Some(n as u8), "{fault:?}: the good motor");
+        (early, late)
+    }
+
+    /// See the table with: cargo test table -- --nocapture
+    #[test]
+    fn a_stop_is_found_with_each_throttle_table() {
+        for volts in [44.0, 37.0] {
+            for kind in FAULTS {
+                for throttle in THROTTLES {
+                    let (mut early, mut late) = (vec![], vec![]);
+                    for k in 0..360u32 {
+                        let mut w = World::new(APPROACH, throttle);
+                        (w.volts, w.noise, w.loss, w.random) = (volts, (k % 3) as f32 * 0.5, (k / 3 % 3) as f32 * 0.05, k);
+                        w.good(1000 + k % 40, "before the fault");
+                        let (a, b) = times(&mut w, k as usize % 2, kind);
+                        // noise hides the loss of a propeller in some frames
+                        let limit = if kind == Fault::NoPropeller && w.noise > 0.5 { 1000 } else { 300 };
+                        assert!(a.is_some() || b.is_some_and(|t| t <= limit), "{volts} V, {kind:?}, {throttle}: {a:?} {b:?}");
+                        assert!(throttle < 1.0 || a.is_some_and(|t| t <= limit), "{volts} V, {kind:?}: {a:?}");
+                        early.extend(a);
+                        late.extend(b);
+                    }
+                    let text = |mut v: Vec<u32>| {
+                        v.sort_unstable();
+                        let at = |k: usize| v.get(k.min(v.len().saturating_sub(1))).copied().unwrap_or(0);
+                        format!("{:3} found, {:3} {:3} {:3}", v.len(), at(0), at(v.len() / 2), at(v.len()))
+                    };
+                    println!("{volts} V {kind:?} {throttle}: after the stop {} ms, after the throttle opens {} ms", text(early), text(late));
+                }
+            }
+        }
+    }
+
+    /// Both motors are good, with noise, loss of frames and motors that are not equal
+    fn good_worlds(wind: f32, throttle: f32, unequal: f32, test: impl Fn(&mut World)) {
+        for k in 0..360u32 {
+            let mut w = World::new(wind, throttle);
+            (w.noise, w.loss, w.random) = ((k % 3) as f32 * 0.5, (k / 3 % 3) as f32 * 0.05, k);
+            let (a, b) = [(1.0, 1.0), (1.0 + unequal, 1.0 - unequal), (1.0 - unequal, 1.0 + unequal)][(k / 9 % 3) as usize];
+            (w.m[0].rpm_v, w.m[1].rpm_v, w.m[0].load, w.m[1].load) = (a, b, a, b);
+            w.good(200 + k, "steady");
+            test(&mut w);
         }
     }
 
     #[test]
-    fn a_stop_is_found_in_a_quarter_second() {
-        for n in 0..2 {
-            for phase in 0..40 {
-                let mut w = World::new();
-                w.back_emf = phase >= 20;
-                w.command = [1.0; 2];
-                w.run(500 + phase);
-                assert_eq!(w.found, None);
-                w.dead[n] = true;
-                let t = w.time().unwrap();
-                assert!((60..=200).contains(&t), "{t}");
-                assert_eq!(w.stop.stopped(), Some(n as u8));
+    fn steps_of_the_throttle_are_not_a_stop() {
+        for wind in [0.0, 12.0, APPROACH, 25.0, 40.0] {
+            good_worlds(wind, 0.5, 0.05, |w| {
+                for (from, to) in [(0.0, 1.0), (1.0, 0.0), (0.0, 0.3), (1.0, 0.3), (0.05, 1.0), (1.0, 0.05), (0.45, 0.55), (0.6, 0.4)] {
+                    w.command([from; 2]);
+                    w.good(500, "step");
+                    w.command([to; 2]);
+                    w.good(500, "step");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_throttle_that_moves_is_not_a_stop() {
+        // ms of one run of the main loop, and the difference of the motors. Large steps and very different motors together
+        // can look like a stop in fast air
+        for (run, unequal) in [(5, 0.05), (10, 0.05), (20, 0.03)] {
+            for wind in [0.0, 12.0, APPROACH, 25.0, 40.0] {
+                good_worlds(wind, 0.5, unequal, |w| {
+                    for slew in [0.25f32, 0.5, 1.0, 2.5, 5.0] {
+                        for k in 0..4000 / run {
+                            w.command([1.0 - ((k * run) as f32 * slew / 1000.0 % 2.0 - 1.0).abs(); 2]);
+                            w.good(run, "throttle that moves");
+                        }
+                    }
+                });
             }
         }
     }
 
     #[test]
-    fn commands_of_the_autopilot_are_not_a_stop() {
-        let mut w = World::new();
-        // one motor off and on again, then both
-        for command in [[0.0, 0.8], [0.8, 0.8], [0.0, 0.0], [1.0, 1.0], [0.3, 1.0], [1.0, 0.8], [0.25, 0.25], [1.0, 1.0]] {
-            w.command = command;
-            w.run(3000);
-            assert_eq!(w.found, None, "{command:?}");
+    fn a_long_flight_in_gusts_has_no_stop() {
+        for wind in [APPROACH, 25.0, 35.0] {
+            good_worlds(wind, 0.5, 0.05, |w| {
+                for _ in 0..200 {
+                    w.wind = wind + (w.random() * 2.0 - 1.0) * 4.0;
+                    let throttle = 0.35 + w.random() * 0.3;
+                    for _ in 0..5 {
+                        let more = w.random() * 0.02;
+                        w.command([throttle + more; 2]);
+                        w.good(20, "gusts");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn different_commands_are_not_a_stop() {
+        for wind in [0.0, APPROACH, 25.0, 40.0] {
+            good_worlds(wind, 0.5, 0.05, |w| {
+                for c in [[0.0, 0.8], [0.8, 0.8], [0.3, 1.0], [1.0, 0.8], [0.55, 0.5], [0.5, 0.55], [0.7, 0.64], [0.64, 0.7], [1.0, 0.0], [1.0, 1.0]] {
+                    w.command(c);
+                    w.good(700, "different commands");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_start_is_not_a_stop() {
+        for late in [0, 100, 300, 600, 900] {
+            for throttle in [0.1, 0.3, 1.0] {
+                let mut w = World::ground();
+                w.m[1].start = 200 + late;
+                w.good(1000, "before the start");
+                w.command([throttle; 2]);
+                w.good(3000, "the first start");
+                // a takeoff that ends, and the next one
+                w.command([0.0; 2]);
+                w.good(6000, "both stand");
+                w.m[0].start = 200 + late;
+                w.m[1].start = 200;
+                w.command([throttle; 2]);
+                w.good(3000, "the second start");
+            }
+        }
+    }
+
+    #[test]
+    fn a_motor_that_never_starts_is_a_stop() {
+        for kind in [Fault::Off, Fault::Dark, Fault::Open] {
+            let mut w = World::ground();
+            w.m[1].fault = kind;
+            w.command([1.0; 2]);
+            let t = w.time(3000).unwrap();
+            assert!((1000..=1400).contains(&t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_power_is_not_a_stop() {
+        for throttle in [0.3, 0.5, 0.7, 1.0] {
+            good_worlds(APPROACH, throttle, 0.05, |w| {
+                for volts in [48.0, 37.0, 48.0, 41.0, 37.0, 44.0] {
+                    w.volts = volts;
+                    w.good(150, "the voltage of the bus");
+                }
+                // the limits of the packs: lower, zero, and one controller gets them first
+                for input in [[10.0, 10.0], [24.0, 24.0], [2.0, 2.0], [0.0, 0.0], [24.0, 24.0], [12.0, 24.0], [24.0, 24.0], [0.0, 0.0]] {
+                    w.m[0].input = input[0];
+                    w.good(20, "the limit of one");
+                    w.m[1].input = input[1];
+                    w.good(300, "the limits of the packs");
+                }
+                (w.m[0].input, w.m[1].input) = (24.0, 24.0);
+                w.good(300, "power again");
+                // the battery is cut, and it comes back
+                w.volts = 5.0;
+                w.good(300, "no battery");
+                w.volts = 44.0;
+                w.good(300, "the battery is back");
+            });
+        }
+    }
+
+    #[test]
+    fn a_controller_with_its_pwm_backup_is_not_a_stop() {
+        for more in [-0.03, 0.0, 0.03] {
+            good_worlds(APPROACH, 0.5, 0.05, |w| {
+                w.m[0].backup = Some((30, more));
+                for throttle in [0.5, 1.0, 0.5, 0.7, 0.3, 1.0, 0.2, 0.6] {
+                    w.command([throttle; 2]);
+                    w.good(400, "backup");
+                }
+                // the loss of the commands: the last one stays for 100 ms, in the worst moment
+                for throttle in [1.0, 0.5] {
+                    w.m[1].backup = Some((130, more));
+                    w.command([throttle; 2]);
+                    w.good(500, "loss of the commands");
+                }
+            });
         }
     }
 
     #[test]
     fn a_silent_controller_is_not_a_stop() {
         for silent in [[true, false], [false, true], [true, true]] {
-            let mut w = World::new();
-            w.silent = silent;
-            w.run(500);
-            w.command = [1.0; 2];
-            w.run(3000);
-            assert_eq!(w.found, None);
-            // it comes back
-            w.silent = [false; 2];
-            w.run(3000);
-            assert_eq!(w.found, None);
+            good_worlds(APPROACH, 0.5, 0.05, |w| {
+                (w.m[0].silent, w.m[1].silent) = (silent[0], silent[1]);
+                w.good(500, "silent");
+                w.command([1.0; 2]);
+                w.good(1000, "silent, and the throttle opens");
+                (w.m[0].silent, w.m[1].silent) = (false, false);
+                w.good(1000, "it is back");
+            });
         }
     }
 
     #[test]
     fn a_missing_speed_is_not_a_stop() {
-        let mut w = World::new();
-        w.no_speed[0] = true;
-        assert_eq!(w.time(), None);
-        w.no_speed[1] = true;
-        assert_eq!(w.time(), None);
+        good_worlds(APPROACH, 0.5, 0.05, |w| {
+            for n in 0..2 {
+                w.m[n].no_speed = true;
+                for throttle in [1.0, 0.2, 0.7] {
+                    w.command([throttle; 2]);
+                    w.good(500, "no speed");
+                }
+            }
+        });
     }
 
     #[test]
     fn two_stopped_motors_are_not_the_stop_of_one() {
-        let mut w = World::new();
-        w.dead = [true; 2];
-        assert_eq!(w.time(), None);
+        for kind in FAULTS {
+            let mut w = World::new(APPROACH, 0.5);
+            (w.m[0].fault, w.m[1].fault) = (kind, kind);
+            w.good(1000, "two stopped motors");
+            w.command([1.0; 2]);
+            w.good(1000, "two stopped motors");
+        }
+    }
+
+    #[test]
+    fn damage_of_one_motor_does_not_stop_the_good_one() {
+        for friction in [0.05, 0.1, 0.15, 0.2] {
+            for throttle in [0.2, 0.3, 0.4, 0.5, 0.7, 1.0] {
+                for wind in [APPROACH, 25.0, 40.0] {
+                    good_worlds(wind, throttle, 0.05, |w| {
+                        w.m[0].friction = friction;
+                        w.good(1000, "friction");
+                    });
+                }
+            }
+        }
     }
 }
