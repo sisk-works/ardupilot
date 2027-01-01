@@ -113,6 +113,7 @@ pub struct ApVescSupply {
     pub dead: bool,
     pub dead_now: bool,
     pub stopped: u8,
+    pub bay: u8,
 }
 
 /// Compares the struct sizes of the C header with these here. The header calls it with its own sizes.
@@ -237,6 +238,7 @@ pub unsafe extern "C" fn ap_vesc_get_supply(p: *mut ApVesc, out: *mut ApVescSupp
         dead: bus.supply().state().is_dead(),
         dead_now: bus.supply().dead_now(),
         stopped: bus.stopped().unwrap_or(NOTHING),
+        bay: bus.bay() as u8,
     });
     // SAFETY: condition of this function.
     unsafe { put(out, supply) }
@@ -328,6 +330,18 @@ pub unsafe extern "C" fn ap_vesc_release(p: *mut ApVesc, id: *mut u8, now_ms: u3
     let answer;
     (answer, *id) = bus.release(*id, now_ms);
     answer as u8
+}
+
+/// The mission needs a free bay, and the release was refused.
+///
+/// # Safety
+/// See [`bus`].
+#[no_mangle]
+pub unsafe extern "C" fn ap_vesc_release_refused(p: *mut ApVesc) {
+    // SAFETY: condition of this function.
+    if let Some(bus) = unsafe { bus(p) } {
+        bus.release_refused();
+    }
 }
 
 /// False: there is a reason not to arm, see `out`.

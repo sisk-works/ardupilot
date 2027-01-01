@@ -1,5 +1,6 @@
 //! Logic of an autopilot on a bus with VESC motor controllers and battery packs.
 //!
+//! - [`bay`]: is a released pack gone? More tries, and then no pickup
 //! - [`motors`]: timing of motor commands, and who may send them
 //! - [`faults`]: asks the motor controllers for their fault code
 //! - [`stop`]: finds the stop of one of two motors
@@ -15,6 +16,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::arithmetic_side_effects))]
 
+pub mod bay;
 pub mod bus;
 pub mod faults;
 pub mod motors;

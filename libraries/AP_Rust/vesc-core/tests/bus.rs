@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use vesc_can::{cmd, Frame, PackState};
+use vesc_core::bay::Bay;
 use vesc_core::bus::{Alarm, Answer, Bus, Event, Limits, Refusal, What, NOTHING};
 use vesc_core::faults::{OWN_ID, SHORT_BUFFER};
 use vesc_core::supply::State;
@@ -20,6 +21,10 @@ struct Pack {
     temps: [f32; 4],
     ready: bool,
     hot: bool,
+    /// The latch does not open
+    stuck: bool,
+    /// ms since the release
+    open: u32,
 }
 
 impl Pack {
@@ -35,6 +40,8 @@ impl Pack {
             temps: [20.0, 25.0, 24.0, 60.0],
             ready: true,
             hot: false,
+            stuck: false,
+            open: 0,
         }
     }
 
@@ -118,6 +125,20 @@ impl World {
         for _ in 0..ms {
             self.now = self.now.wrapping_add(1);
             let now = self.now;
+            for p in self.packs.iter_mut().filter(|p| p.stuck && p.leaving) {
+                // the times of the firmware
+                p.open += if p.state == PackState::Leave { 0 } else { 1 };
+                p.state = match p.open {
+                    0..=1499 => p.state,
+                    1500..=1519 => PackState::Fault,
+                    1520..=2079 => PackState::Check,
+                    _ => {
+                        (p.open, p.leaving) = (0, false);
+                        PackState::Sharing
+                    }
+                };
+                p.leaving &= p.open < 1500 || p.state != PackState::Sharing;
+            }
             let amps = self.throttle.powi(2) * 24.0;
             if self.balance {
                 let motors = [1, 2].iter().filter(|id| !self.stopped.contains(id)).count() as f32;
@@ -616,8 +637,96 @@ fn a_pack_that_does_not_go_is_told() {
     let first = w.bus.next_frame(w.now).unwrap();
     assert_eq!((first.eid(), first.payload()), (201 << 8 | 104, &[0x52, 0xAD][..]));
     w.run(1500);
-    assert_eq!(w.take(), [(What::ReleaseFailed, 104, 0)]);
+    // the next try comes
+    assert_eq!(w.take(), [(What::ReleaseFailed, 104, 2)]);
     assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
+}
+
+/// In flight, with the winch and the hook at the reel
+fn with_winch() -> World {
+    let mut w = flying();
+    w.bus.configure(&[1, 2, 3]);
+    w.limits.winch = WINCH;
+    w.reel = Some(Reel { line: 0.0, speed: 0.0, stop: -100.0 });
+    w.run(300);
+    w.take();
+    w
+}
+
+#[test]
+fn the_line_waits_until_the_released_pack_is_gone() {
+    let mut w = with_winch();
+    assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
+    w.run(200);
+    assert_eq!(w.bus.winch_command(winch::action::RATE, 0.0, 1.0, w.now), winch::Answer::Waits);
+    w.run(500);
+    assert_eq!((w.bus.bay(), w.bus.winch().0.state()), (Bay::Waits, winch::State::Off));
+    w.packs.remove(0);
+    w.run(900);
+    assert_eq!(w.bus.winch().0.state(), winch::State::Off);
+    w.run(300);
+    assert_eq!((w.bus.bay(), w.bus.winch().0.state()), (Bay::Free, winch::State::Out));
+    assert_eq!(w.take(), [(What::Released, 104, 0), (What::PackOff, 104, 0), (What::PackGone, 104, 0), (What::WinchOut, 0, 0)]);
+    // line in does not wait
+    assert_eq!(w.bus.release(110, w.now).0, Answer::LastPack);
+    assert_eq!(w.bus.winch_command(winch::action::RETRACT, 0.0, 0.0, w.now), winch::Answer::Started);
+}
+
+#[test]
+fn a_stuck_pack_gets_three_tries_and_then_no_pickup() {
+    let mut w = with_winch();
+    w.packs[0].stuck = true;
+    assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
+    assert_eq!(w.bus.winch_command(winch::action::RATE, 0.0, 1.0, w.now), winch::Answer::Waits);
+    w.run(12_000);
+    let events = w.take();
+    let count = |what| events.iter().filter(|e| e.0 == what).count();
+    assert_eq!((count(What::Released), count(What::WinchOut), count(What::NoPickup)), (3, 0, 1));
+    let failed: Vec<_> = events.iter().filter(|e| e.0 == What::ReleaseFailed).copied().collect();
+    assert_eq!(failed, [(What::ReleaseFailed, 104, 2), (What::ReleaseFailed, 104, 3), (What::ReleaseFailed, 104, 0)]);
+    assert_eq!((w.bus.bay(), w.bus.winch().0.state()), (Bay::Stuck, winch::State::Off));
+    assert_eq!(w.bus.winch_command(winch::action::RATE, 0.0, 1.0, w.now), winch::Answer::NoBay);
+    assert_eq!(w.bus.winch_command(winch::action::RETRACT, 0.0, 0.0, w.now), winch::Answer::Started);
+    assert_eq!(w.alarms, []);
+    // the pack carries the bus again. A person lets it go later
+    assert_eq!(w.bus.packs().total(w.now).sharing, 2);
+    w.packs[0].stuck = false;
+    assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
+    w.run(300);
+    w.packs.remove(0);
+    w.run(1500);
+    assert_eq!(w.bus.bay(), Bay::Free);
+    assert_eq!(w.bus.winch_command(winch::action::RATE, 0.0, 1.0, w.now), winch::Answer::Started);
+}
+
+#[test]
+fn the_second_try_works() {
+    let mut w = with_winch();
+    w.packs[0].stuck = true;
+    assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
+    w.run(3000);
+    w.packs[0].stuck = false;
+    w.run(300);
+    w.packs.remove(0);
+    w.run(1500);
+    assert_eq!(w.bus.bay(), Bay::Free);
+    assert!(!w.take().iter().any(|e| e.0 == What::NoPickup));
+}
+
+#[test]
+fn a_refused_release_of_the_mission_is_no_pickup() {
+    let mut w = with_winch();
+    w.packs.pop();
+    w.run(1500);
+    w.take();
+    assert_eq!(w.bus.release(104, w.now).0, Answer::LastPack);
+    assert_eq!(w.bus.bay(), Bay::Free);
+    w.bus.release_refused();
+    w.run(200);
+    assert_eq!((w.bus.bay(), w.take()), (Bay::Stuck, vec![(What::NoPickup, 0, 0)]));
+    w.limits.armed = false;
+    w.run(200);
+    assert_eq!(w.bus.bay(), Bay::Free);
 }
 
 #[test]

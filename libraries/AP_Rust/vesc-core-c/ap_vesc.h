@@ -153,7 +153,7 @@ enum ap_vesc_what {
     AP_VESC_PACK_LOST,          // off the bus without a word
     AP_VESC_PACK_FAULT_FOUND,
     AP_VESC_RELEASED,
-    AP_VESC_RELEASE_FAILED,
+    AP_VESC_RELEASE_FAILED,     // n is the number of the next try, 0 = none
     AP_VESC_LOW_POWER,          // value is the power in W
     AP_VESC_SUPPLY,             // n is the ap_vesc_supply_state, value the voltage in 0.1 V, 0 = not known
     AP_VESC_MOTOR_FOUND,        // n is the motor, from 0. The winch comes after the last motor
@@ -171,6 +171,8 @@ enum ap_vesc_what {
     AP_VESC_PACK_HOT,           // heat reduces its power, but not the one of all packs. value is the warmest cell in 0.1 C
     AP_VESC_ALL_HOT,            // heat reduces the power of all packs. n is 1 when a pickup is under way, value as above
     AP_VESC_MOTOR_PWM,          // the controller is silent, but the motor takes its power: it obeys the PWM
+    AP_VESC_NO_PICKUP,          // the pack of the last release is in its bay. id is 0 when no release started
+    AP_VESC_WINCH_OUT,          // the released pack is gone, and the line goes out now
 };
 
 typedef struct {
@@ -194,11 +196,19 @@ enum ap_vesc_supply_state {
     AP_VESC_SUPPLY_BLIND,       // nobody sends and the voltage is not known. It counts as dead
 };
 
+// the bay of the last release
+enum ap_vesc_bay {
+    AP_VESC_BAY_FREE,           // no release, or the pack is gone
+    AP_VESC_BAY_WAITS,          // the release is not complete
+    AP_VESC_BAY_STUCK,          // the pack did not go. Until it is gone, a new release starts or the vehicle is disarmed
+};
+
 typedef struct {
     uint8_t state;
     bool dead;                  // no thrust. For failsafes, late
     bool dead_now;              // no thrust. At once
     uint8_t stopped;            // the motor that stopped, from 0. 255 = none. Until the vehicle is disarmed
+    uint8_t bay;                // ap_vesc_bay
 } ap_vesc_supply;
 
 // reason for a failsafe
@@ -270,6 +280,8 @@ enum ap_winch_answer {
     AP_WINCH_SILENT,
     AP_WINCH_WRONG,             // not a number, or not an action of this winch
     AP_WINCH_TOO_LONG,
+    AP_WINCH_WAITS,             // the line goes out when the released pack is gone
+    AP_WINCH_NO_BAY,            // the pack of the last release is still in its bay
 };
 
 // ids: CAN ID of motor 1, 2, ... and then of the winch
@@ -292,6 +304,8 @@ bool ap_vesc_get_pack(ap_vesc *v, uint8_t slot, uint32_t now_ms, ap_vesc_pack *o
 bool ap_vesc_get_total(ap_vesc *v, uint32_t now_ms, ap_vesc_total *out);
 // id 0 is the pack with the lowest charge. Writes the ID of the pack
 uint8_t ap_vesc_release(ap_vesc *v, uint8_t *id, uint32_t now_ms);
+// the mission needs a free bay, and the release was refused
+void ap_vesc_release_refused(ap_vesc *v);
 bool ap_vesc_may_arm(ap_vesc *v, const ap_vesc_limits *limits, uint32_t now_ms, ap_vesc_check *out);
 // action: WINCH_ACTIONS of MAVLink. length in m, rate in m/s, positive = more line, rate 0 = the largest speed
 uint8_t ap_winch_command(ap_vesc *v, uint8_t action, float length, float rate, uint32_t now_ms);

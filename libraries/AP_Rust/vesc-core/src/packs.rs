@@ -12,6 +12,7 @@
 //! The list `aboard` has the serial numbers of the packs that are in the
 //! aircraft. A pack that was silent for a long time and comes back is not new.
 
+use crate::bay::Seen;
 use crate::stop::FRESH_MS;
 use crate::{age, Lasting};
 use vesc_can::monitor::{Pack, Packs as Table, Share};
@@ -332,6 +333,14 @@ impl Packs {
         let shares = || self.table.iter().filter_map(|p| p.share).filter(|s| age(now, s.t) < PEER_AGE_MS);
         let good = shares().any(|s| s.carries(now)) && shares().all(|s| !s.carries(now) || age(now, s.t) < FRESH_MS);
         good.then(|| shares().map(|s| s.i_bus).sum())
+    }
+
+    /// The pack with this serial number: its CAN ID, the time of its last frame, and its state when it is not silent
+    #[must_use]
+    pub fn find(&self, serial: u32, now: u32) -> Option<(u8, u32, Option<Seen>)> {
+        let k = self.known.iter().flatten().find(|k| k.serial == serial)?;
+        let share = self.table.get(k.id).and_then(|p| p.share).filter(|s| s.serial == serial && age(now, s.t) < PEER_AGE_MS);
+        Some((k.id, k.heard, share.map(|s| Seen { state: s.state, carries: s.carries(now) })))
     }
 
     /// A pack in its dock that has a fault

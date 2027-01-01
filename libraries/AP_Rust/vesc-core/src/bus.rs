@@ -4,6 +4,7 @@
 //! [`Bus::next_frame`] what to send. The main loop calls [`Bus::tick`] at 10 Hz
 //! and takes the events and the alarm. The caller has the lock.
 
+use crate::bay::{Bay, Do, Watch as BayWatch};
 use crate::faults::Faults;
 use crate::motors::MOTORS;
 use crate::packs::{News, Packs, Total, COOL_MS, HOT_MS};
@@ -67,6 +68,7 @@ pub enum What {
     PackLost = 4,
     PackFault = 5,
     Released = 6,
+    /// `n` is the number of the next try, 0 = none
     ReleaseFailed = 7,
     /// `value` is the power in W
     LowPower = 8,
@@ -99,6 +101,10 @@ pub enum What {
     AllHot = 23,
     /// The controller of motor `n` is silent, but the motor takes its power: it obeys the PWM
     MotorPwm = 24,
+    /// The pack that the mission wanted to release is in its bay. `id` is 0 when no release started
+    NoPickup = 25,
+    /// The line goes out now, the released pack is gone
+    WinchOut = 26,
 }
 
 /// `id` is the CAN ID of the pack or the motor controller
@@ -221,6 +227,9 @@ pub struct Bus {
     releaser: Releaser,
     release_id: u8,
     release_told: bool,
+    bay: BayWatch,
+    /// Command for the winch that waits for a free bay: action, length, rate
+    line: Option<(u8, f32, f32)>,
     /// First frame of a release, for the CAN thread
     first: Option<Frame>,
     events: Events,
@@ -318,7 +327,7 @@ impl Bus {
                 _ => Alarm::None,
             });
         });
-        self.watch_release();
+        self.watch_release(limits.armed, now);
         self.watch_motors(now);
         if let Some((n, id)) = self.stop.stopped().and_then(|n| Some((n, *self.ids.get(usize::from(n))?))) {
             if !core::mem::replace(&mut self.stop_told, true) {
@@ -337,16 +346,50 @@ impl Bus {
         self.alarm = if limits.armed { self.alarm.max(alarm) } else { Alarm::None };
     }
 
-    fn watch_release(&mut self) {
-        let what = match self.releaser.step() {
-            Release::Done => What::Released,
-            Release::Failed => What::ReleaseFailed,
-            _ => return,
-        };
-        if !self.release_told {
-            self.release_told = true;
-            self.events.push(Event { what, id: self.release_id, ..Event::default() });
+    fn watch_release(&mut self, armed: bool, now: u32) {
+        let end = match self.releaser.step() {
+            Release::Done => Some(true),
+            Release::Failed => Some(false),
+            _ => None,
         }
+        .filter(|_| !core::mem::replace(&mut self.release_told, true));
+        let id = self.release_id;
+        if end == Some(true) {
+            self.events.push(Event { what: What::Released, id, ..Event::default() });
+        }
+        let (id, heard, seen) = self.packs.find(self.bay.serial(), now).map_or((id, None, None), |(id, heard, seen)| (id, Some(heard), seen));
+        let todo = self.bay.tick(end, seen, heard, armed, now);
+        if matches!(todo, Do::Tell | Do::GiveUp) {
+            self.events.push(Event { what: What::ReleaseFailed, id, n: self.bay.next_try(), value: 0 });
+        }
+        if todo == Do::GiveUp && armed {
+            self.events.push(Event { what: What::NoPickup, id, ..Event::default() });
+        }
+        if todo == Do::Again && self.start_release(id, true, now).0 != Answer::Started {
+            self.bay.refused();
+            self.events.push(Event { what: What::NoPickup, id, ..Event::default() });
+        }
+        if self.bay.bay() == Bay::Stuck || !armed || self.stop.stopped().is_some() {
+            self.line = None;
+        }
+        if let Some((action, length, rate)) = self.line.filter(|_| todo == Do::Gone) {
+            let out = self.winch_command(action, length, rate, now) == winch::Answer::Started;
+            self.events.push(Event { what: if out { What::WinchOut } else { What::WinchStopped }, ..Event::default() });
+        }
+    }
+
+    /// The mission needs a free bay, and the release was refused
+    pub fn release_refused(&mut self) {
+        if self.armed && self.bay.bay() == Bay::Free {
+            self.bay.refused();
+            self.events.push(Event { what: What::NoPickup, ..Event::default() });
+        }
+    }
+
+    /// The bay of the last release
+    #[must_use]
+    pub const fn bay(&self) -> Bay {
+        self.bay.bay()
     }
 
     fn watch_motors(&mut self, now: u32) {
@@ -516,6 +559,20 @@ impl Bus {
     /// See [`Winch::command`]
     pub fn winch_command(&mut self, action: u8, length: f32, rate: f32, now: u32) -> winch::Answer {
         let ready = winch::ready(self.status.get(self.winch.id()), now);
+        self.line = None;
+        if Winch::goes_out(action, length, rate) && self.bay.bay() != Bay::Free {
+            // the other reasons against the command come at once
+            let mut trial = self.winch;
+            let answer = trial.command(action, length, rate, ready);
+            if answer != winch::Answer::Started {
+                return answer;
+            }
+            if self.bay.bay() == Bay::Stuck {
+                return winch::Answer::NoBay;
+            }
+            self.line = Some((action, length, rate));
+            return winch::Answer::Waits;
+        }
         self.winch.command(action, length, rate, ready)
     }
 
@@ -527,6 +584,10 @@ impl Bus {
     /// Takes the pack with CAN ID `id` off the bus and opens its latches. 0: the
     /// pack with the lowest charge. Gives the ID of the pack.
     pub fn release(&mut self, id: u8, now: u32) -> (Answer, u8) {
+        self.start_release(id, false, now)
+    }
+
+    fn start_release(&mut self, id: u8, again: bool, now: u32) -> (Answer, u8) {
         let table = self.packs.table();
         let id = if id == 0 { self.packs.lowest(now).unwrap_or(0) } else { id };
         if self.release_active() {
@@ -535,11 +596,12 @@ impl Bus {
         let Some(pack) = table.get(id).filter(|p| p.share.is_some_and(|s| age(now, s.t) < vesc_can::PEER_AGE_MS)) else {
             return (Answer::Unknown, id);
         };
+        let (serial, carries) = (pack.share.map_or(0, |s| s.serial), pack.carries(now));
         let others = self.packs.total_without(Some(id), now);
         if others.sharing == 0 {
             return (Answer::LastPack, id);
         }
-        if pack.carries(now) && others.i_max < self.packs.total(now).i_bus {
+        if carries && others.i_max < self.packs.total(now).i_bus {
             return (Answer::TooWeak, id);
         }
         self.first = self.releaser.request(table, id, now);
@@ -547,6 +609,7 @@ impl Bus {
             return (Answer::Unknown, id);
         }
         (self.release_id, self.release_told) = (id, false);
+        self.bay.start(serial, again, now);
         (Answer::Started, id)
     }
 

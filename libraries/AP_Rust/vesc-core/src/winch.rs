@@ -117,6 +117,10 @@ pub enum Answer {
     Wrong = 4,
     /// More line than the parameter permits
     TooLong = 5,
+    /// The line goes out when the released pack is gone
+    Waits = 6,
+    /// The pack of the last release is still in its bay
+    NoBay = 7,
 }
 
 /// Why a movement ended
@@ -271,6 +275,12 @@ impl Winch {
         self.state = State::Hold;
         self.slow = None;
         self.end = end;
+    }
+
+    /// The command lets line out
+    #[must_use]
+    pub fn goes_out(action: u8, length: f32, rate: f32) -> bool {
+        (action == action::LENGTH && length > 0.0) || (action == action::RATE && rate > 0.0)
     }
 
     /// `action` is a value of [`action`], `length` in m, `rate` in m/s, 0 = the largest speed
