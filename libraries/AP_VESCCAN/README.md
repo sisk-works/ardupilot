@@ -35,7 +35,9 @@ DroneCAN nodes. In the motor controllers switch on the status messages 1 and 4
 | `BATT_MONITOR` | 33: the total of all packs. It has the failsafes |
 | `BATT2_MONITOR`, `BATT3_MONITOR` ... | 34: one pack each, up to 8 |
 
-`Tools/Frame_params/VESC-battery-swap-plane.param` is an example.
+`Tools/Frame_params/VESC-battery-swap-plane.param` is an example. It uses `VESC_MODE` 0:
+in a simulation the thrust follows a duty cycle two times faster than a current, and a
+stopped motor is found equally well.
 
 ## Which pack is in which battery
 
