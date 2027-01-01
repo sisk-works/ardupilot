@@ -454,6 +454,9 @@ TEST(VESC, random_frames)
         ap_vesc_may_arm(&v, &l, i, &c);
         uint8_t id = random() % 130;
         ap_vesc_release(&v, &id, i);
+        if (random() % 16 == 0) {
+            ap_vesc_release_refused(&v);
+        }
         float numbers[2];
         for (auto &number : numbers) {
             // also NaN and infinity, but not a NaN that is a trap in SITL
@@ -468,7 +471,7 @@ TEST(VESC, random_frames)
         }
         ap_vesc_event e;
         while (ap_vesc_next_event(&v, &e)) {
-            ASSERT_LE(e.what, AP_VESC_MOTOR_PWM);
+            ASSERT_LE(e.what, AP_VESC_WINCH_OUT);
         }
     }
 }

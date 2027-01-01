@@ -60,6 +60,7 @@ public:
 
     // id 0 is the pack with the lowest charge. Writes the ID of the pack
     enum ap_vesc_answer release_pack(uint8_t &id);
+    void release_refused();
 
     enum ap_winch_answer winch_command(uint8_t action, float length, float rate);
     bool winch(ap_winch &w);
@@ -139,6 +140,8 @@ public:
     // pack with the lowest charge, the number of a battery (from 2), or the
     // CAN ID of a pack (from 100)
     bool release_pack(uint8_t target);
+    // the same for a mission that needs the bay for a new pack. A refused release makes the pickup impossible
+    bool release_for_pickup(uint8_t target);
 
     // param2 of MAV_CMD_USER_1, against a mistake
     static const uint16_t RELEASE_CODE = 0x52AD;

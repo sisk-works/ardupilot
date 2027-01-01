@@ -539,7 +539,7 @@ void AP_VESCCAN::show_event(const ap_vesc_event &e) const
         GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "Pack %u: released, remove it", id);
         break;
     case AP_VESC_RELEASE_FAILED:
-        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Pack %u: release failed", id);
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, e.n != 0 ? "Pack %u: still in its bay, try %u comes" : "Pack %u: release failed", id, unsigned(e.n));
         break;
     case AP_VESC_LOW_POWER:
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Packs can only give %u W", unsigned(e.value));
@@ -579,6 +579,12 @@ void AP_VESCCAN::show_event(const ap_vesc_event &e) const
         break;
     case AP_VESC_MOTOR_PWM:
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "%s works with the PWM", name);
+        break;
+    case AP_VESC_NO_PICKUP:
+        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "No free bay: no line out, no pickup");
+        break;
+    case AP_VESC_WINCH_OUT:
+        show_winch(MAV_SEVERITY_INFO, "bay is free, line out");
         break;
     case AP_VESC_PWM_ONLY:
         GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Motors silent on CAN: they obey the PWM");
@@ -714,6 +720,18 @@ bool AP_VESCCAN::release_pack(uint8_t target)
     return false;
 }
 
+bool AP_VESCCAN::release_for_pickup(uint8_t target)
+{
+    if (release_pack(target)) {
+        return true;
+    }
+    auto *driver = _driver.load();
+    if (driver != nullptr) {
+        driver->release_refused();
+    }
+    return false;
+}
+
 bool AP_VESCCAN::winch_command(float action, float length, float rate)
 {
     auto *driver = _driver.load();
@@ -742,6 +760,13 @@ bool AP_VESCCAN::winch_command(float action, float length, float rate)
         show_winch(MAV_SEVERITY_INFO, text[MIN(w.state, 4)]);
         return true;
     }
+    case AP_WINCH_WAITS:
+        _line_free = false;
+        show_winch(MAV_SEVERITY_INFO, "waits for a free bay");
+        return true;
+    case AP_WINCH_NO_BAY:
+        reason = "pack still in its bay";
+        break;
     case AP_WINCH_NONE:
         reason = "no winch";
         break;
@@ -1046,6 +1071,12 @@ enum ap_vesc_answer AP_VESCCAN_Driver::release_pack(uint8_t &id)
 {
     WITH_SEMAPHORE(_sem);
     return ap_vesc_answer(ap_vesc_release(&_vesc, &id, AP_HAL::millis()));
+}
+
+void AP_VESCCAN_Driver::release_refused()
+{
+    WITH_SEMAPHORE(_sem);
+    ap_vesc_release_refused(&_vesc);
 }
 
 enum ap_winch_answer AP_VESCCAN_Driver::winch_command(uint8_t action, float length, float rate)
