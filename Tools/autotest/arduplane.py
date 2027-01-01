@@ -18174,6 +18174,10 @@ return update, 200
         demand, bank = largest_bank(40)
         if not 15 < demand < 20.1 or bank > 23:
             raise NotAchievedException("Bad bank angle: demand %.1f, real %.1f" % (demand, bank))
+        # the line is away. An open clutch takes power, which the start of a dead bus does not have
+        self.assert_servo_channel_value(clutch, 1100)
+        if not bus.status()['winch']['free']:
+            raise NotAchievedException("The winch has current")
         self.wait_distance_to_home(0, 300, timeout=120)
         self.assert_servo_channel_value(left, 1000)
         self.wait_servo_channel_in_range(right, 1100, 2000)
