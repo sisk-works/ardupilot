@@ -24,9 +24,14 @@ public:
 
     virtual void init(void) override {}
 
+    /// a battery that is not there has no voltage, but its sensor is healthy
+    AP_BattMonitor::Failsafe update_failsafes(void) override;
+
     static const struct AP_Param::GroupInfo var_info[];
 
 protected:
+
+    uint32_t _no_voltage_start_ms;      /// 0 when the battery has a voltage
 
     AP_HAL::AnalogSource *_volt_pin_analog_source;
     AP_HAL::AnalogSource *_curr_pin_analog_source;

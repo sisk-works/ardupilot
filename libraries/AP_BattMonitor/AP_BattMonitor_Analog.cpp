@@ -182,6 +182,30 @@ AP_BattMonitor_Analog::read()
     }
 }
 
+/*
+  The checks of the voltage ignore 0 V, so without this a battery that is lost
+  gives no message. The sensor stays healthy: 0 V is the true voltage of a dead
+  bus. Without BATTn_LOW_VOLT there is no scale for the voltage and no check.
+ */
+AP_BattMonitor::Failsafe AP_BattMonitor_Analog::update_failsafes(void)
+{
+    const AP_BattMonitor::Failsafe failsafe = AP_BattMonitor_Backend::update_failsafes();
+    const bool measured = _state.type == AP_BattMonitor::Type::ANALOG_VOLTAGE_ONLY ||
+                          _state.type == AP_BattMonitor::Type::ANALOG_VOLTAGE_AND_CURRENT;
+    if (!measured || !is_positive(_params._low_voltage) || _state.voltage > 0.1 * _params._low_voltage) {
+        _no_voltage_start_ms = 0;
+        return failsafe;
+    }
+    const uint32_t now_ms = AP_HAL::millis();
+    if (_no_voltage_start_ms == 0) {
+        _no_voltage_start_ms = now_ms;
+    }
+    if (now_ms - _no_voltage_start_ms > 5000) {
+        return MAX(failsafe, AP_BattMonitor::Failsafe::Unhealthy);
+    }
+    return failsafe;
+}
+
 /// return true if battery provides current info
 bool AP_BattMonitor_Analog::has_current() const
 {
