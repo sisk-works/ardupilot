@@ -76,6 +76,7 @@ typedef struct {
 // values from parameters, and the state of the vehicle
 typedef struct {
     float power;                // W, the packs must be able to give this. 0 = no limit
+    float full;                 // W, full throttle. In flight a pack goes only when the others can give this. 0 = no limit
     float v_bus;                // V, the bus from a sensor of the autopilot. Negative = no value
     float v_min;                // V, a lower bus is dead. 0 = voltages do not count
     uint8_t packs;              // packs that must carry the bus before arming
@@ -226,7 +227,7 @@ enum ap_vesc_answer {
     AP_VESC_RELEASE_STARTED,
     AP_VESC_RELEASE_UNKNOWN,    // no such pack
     AP_VESC_RELEASE_LAST_PACK,  // no other pack carries the bus
-    AP_VESC_RELEASE_TOO_WEAK,   // the others can not give the current of now
+    AP_VESC_RELEASE_TOO_WEAK,   // the others can not give the current of now, or `full`
     AP_VESC_RELEASE_BUSY,       // another release is not complete
 };
 

@@ -636,6 +636,27 @@ fn release_is_refused() {
 }
 
 #[test]
+fn the_other_pack_must_have_the_power_for_full_throttle() {
+    let mut w = flying();
+    w.limits.full = 1800.0;
+    w.run(100);
+    // 32 A at 56 V. This is more than the load of now, which is 40 A / 2 packs
+    (w.packs[0].amps, w.packs[1].amps) = (5.0, 5.0);
+    w.packs[1].max = 32.0;
+    w.run(300);
+    assert_eq!(w.bus.release(104, w.now), (Answer::TooWeak, 104));
+    // the voltage is from the sensor when the packs send none
+    w.no_volts = true;
+    w.limits.v_bus = 55.0;
+    w.packs[1].max = 32.6;
+    w.run(6000);
+    assert_eq!(w.bus.release(104, w.now), (Answer::TooWeak, 104));
+    w.packs[1].max = 33.0;
+    w.run(300);
+    assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
+}
+
+#[test]
 fn a_pack_that_does_not_go_is_told() {
     let mut w = flying();
     assert_eq!(w.bus.release(104, w.now).0, Answer::Started);
@@ -1206,7 +1227,8 @@ fn random_frames() {
         r = r.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (r >> 32) as u32
     };
-    let limits = Limits { power: 3000.0, v_bus: 40.0, v_min: 35.0, packs: 2, slots: 200, armed: true, ground: true, measured: true, winch: WINCH };
+    let limits =
+        Limits { power: 3000.0, full: 1800.0, v_bus: 40.0, v_min: 35.0, packs: 2, slots: 200, armed: true, ground: true, measured: true, winch: WINCH };
     for n in 0..3_000_000u32 {
         let now = n / 4;
         let id = [random() % 256, 100 + random() % 20][(n % 2) as usize];

@@ -33,6 +33,8 @@ pub const VOLTAGE_ERROR: f32 = 0.1;
 pub struct Limits {
     /// W, the packs must be able to give this. 0 = no limit
     pub power: f32,
+    /// W, full throttle. In flight a pack can go only when the others can give this. 0 = the load of now is enough
+    pub full: f32,
     /// V, the bus from a sensor of the autopilot. Negative = no value
     pub v_bus: f32,
     /// V, a lower bus is dead. 0 = voltages do not count
@@ -248,6 +250,10 @@ pub struct Bus {
     has_packs: bool,
     winch: Winch,
     armed: bool,
+    /// W, from the last call of `tick`, see [`Limits`]. 0 on the ground
+    full: f32,
+    /// V, the bus from a sensor of the autopilot
+    volts: Option<f32>,
 }
 
 fn whole(v: f32) -> u16 {
@@ -303,6 +309,7 @@ impl Bus {
 
     /// Finds what changed. Call it at about 10 Hz.
     pub fn tick(&mut self, limits: &Limits, now: u32) {
+        (self.full, self.volts) = (if limits.armed { limits.full } else { 0.0 }, limits.measured());
         let (events, mut alarm) = (&mut self.events, Alarm::None);
         self.packs.tick(limits.slots, limits.armed, now, |news| {
             let (what, id, n, value) = match news {
@@ -601,7 +608,9 @@ impl Bus {
         if others.sharing == 0 {
             return (Answer::LastPack, id);
         }
-        if carries && others.i_max < self.packs.total(now).i_bus {
+        // the load of now says nothing about the load of a pickup, which needs full throttle
+        let weak = self.full > 0.0 && others.power(self.volts).is_some_and(|p| p < self.full);
+        if carries && (weak || others.i_max < self.packs.total(now).i_bus) {
             return (Answer::TooWeak, id);
         }
         self.first = self.releaser.request(table, id, now);
