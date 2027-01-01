@@ -152,7 +152,7 @@ float AP_FW_Controller::run_rate_control(float desired_rate_degs, float scaler, 
     const float rate_rads = get_measured_rate_rads();
     const float old_I = rate_pid.get_i();
 
-    const bool underspeed = is_underspeed();
+    const bool underspeed = is_underspeed() && !underspeed_I;
     if (underspeed) {
         limit_I = true;
     }

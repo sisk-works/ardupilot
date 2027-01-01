@@ -176,6 +176,8 @@ float Plane::stabilize_roll_get_roll_out()
     if (control_mode == &mode_stabilize && channel_roll->get_control_in() != 0) {
         disable_integrator = true;
     }
+    // on the ground the ailerons hold the wings level until the stop
+    rollController.set_underspeed_I(landing.is_level_roll_out());
     return rollController.run_angle_control(nav_roll_cd, speed_scaler, disable_integrator,
                                         ground_mode && !(plane.flight_option_enabled(FlightOptions::DISABLE_GROUND_PID_SUPPRESSION)));
 }

@@ -37,6 +37,9 @@ void AP_Landing::type_slope_do_land(const AP_Mission::Mission_Command& cmd, cons
     // once landed, post some landing statistics to the GCS
     type_slope_flags.post_stats = false;
 
+    type_slope_flags.touched_down = false;
+    type_slope_touchdown_count = 0;
+
     type_slope_stage = SlopeStage::NORMAL;
     GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Landing approach start at %.1fm", (double)relative_altitude);
 }
@@ -159,6 +162,10 @@ bool AP_Landing::type_slope_verify_land(const Location &prev_WP_loc, Location &n
     if (type_slope_flags.post_stats && !is_armed) {
         type_slope_flags.post_stats = false;
         GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Distance from LAND point=%.2fm", (double)current_loc.get_distance(next_WP_loc));
+    }
+
+    if (type_slope_stage == SlopeStage::FINAL) {
+        type_slope_check_touchdown(height, sink_rate, rangefinder_state_in_range);
     }
 
     // check if we should auto-disarm after a confirmed landing
@@ -384,8 +391,38 @@ float AP_Landing::type_slope_get_target_airspeed_ms(void)
     return constrain_float(target_airspeed_ms + head_wind_compensation_ms, target_airspeed_ms, max_airspeed_ms);
 }
 
+/*
+  find the touchdown after the flare: no vertical speed in 3 checks, 0.3 s. A
+  rangefinder that sees the ground more than 1 m away says that this is a float
+ */
+void AP_Landing::type_slope_check_touchdown(float height, float sink_rate, bool rangefinder_state_in_range)
+{
+    if (type_slope_flags.touched_down) {
+        return;
+    }
+    // sink_rate has a filter that is slow for a touchdown
+    Vector3f velocity;
+    if (ahrs.get_velocity_NED(velocity)) {
+        sink_rate = velocity.z;
+    }
+    if (fabsf(sink_rate) > 0.3f || (rangefinder_state_in_range && height > 1)) {
+        type_slope_touchdown_count = 0;
+        return;
+    }
+    type_slope_touchdown_count++;
+    if (type_slope_touchdown_count >= 3) {
+        type_slope_flags.touched_down = true;
+        if (is_level_roll_out()) {
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Touchdown speed=%.1f", (double)AP::gps().ground_speed());
+        }
+    }
+}
+
 int32_t AP_Landing::type_slope_constrain_roll(const int32_t desired_roll_cd, const int32_t level_roll_limit_cd)
 {
+    if (is_level_roll_out()) {
+        return 0;
+    }
     if (type_slope_stage == SlopeStage::FINAL) {
         return constrain_int32(desired_roll_cd, level_roll_limit_cd * -1, level_roll_limit_cd);
     } else {

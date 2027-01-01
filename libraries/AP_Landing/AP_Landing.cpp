@@ -142,7 +142,7 @@ const AP_Param::GroupInfo AP_Landing::var_info[] = {
     // @Param: OPTIONS
     // @DisplayName: Landing options bitmask
     // @Description: Bitmask of options to use with landing.
-    // @Bitmask: 0: honor min throttle during landing flare,1: Increase Target landing airspeed constraint From AIRSPEED_CRUISE to AIRSPEED_MAX
+    // @Bitmask: 0: honor min throttle during landing flare,1: Increase Target landing airspeed constraint From AIRSPEED_CRUISE to AIRSPEED_MAX,2: Hold the wings level with the ailerons after the touchdown
     // @User: Advanced
     AP_GROUPINFO("OPTIONS", 16, AP_Landing, _options, 0),
 
@@ -729,6 +729,16 @@ bool AP_Landing::use_thr_min_during_flare(void) const
 bool AP_Landing::allow_max_airspeed_on_land(void) const
 {
     return (OptionsMask::ON_LANDING_USE_ARSPD_MAX & _options) != 0;
+}
+
+/*
+ * returns true from the touchdown to the end of the landing when _options bit two is set.
+ * The roll demand is then level, and the roll integrator works also below AIRSPEED_MIN
+ */
+bool AP_Landing::is_level_roll_out(void) const
+{
+    return (OptionsMask::ON_LANDING_LEVEL_ROLL_OUT & _options) != 0 && flags.in_progress &&
+           type == TYPE_STANDARD_GLIDE_SLOPE && type_slope_flags.touched_down;
 }
 
 /*

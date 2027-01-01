@@ -62,6 +62,7 @@ public:
     enum OptionsMask {
         ON_LANDING_FLARE_USE_THR_MIN                   = (1<<0),   // If set then set trottle to thr_min instead of zero on final flare
         ON_LANDING_USE_ARSPD_MAX                       = (1<<1),   // If set then allow landing throttle constraint to be increased from trim airspeed to max airspeed (AIRSPEED_MAX)
+        ON_LANDING_LEVEL_ROLL_OUT                      = (1<<2),   // If set then hold the wings level from the touchdown to the stop
     };
 
     void convert_parameters(void);
@@ -84,6 +85,7 @@ public:
     bool is_ground_steering_allowed(void) const;
     bool is_throttle_suppressed(void) const;
     bool is_flying_forward(void) const;
+    bool is_level_roll_out(void) const; // on the ground after a landing, and the ailerons have to hold the wings level
     bool use_thr_min_during_flare(void) const; //defaults to false, but _options bit zero enables it.
     bool allow_max_airspeed_on_land(void) const; //defaults to false, but _options bit one enables it.
     void handle_flight_stage_change(const bool _in_landing_stage);
@@ -190,7 +192,13 @@ private:
         bool post_stats:1;
 
         bool has_aborted_due_to_slope_recalc:1;
+
+        // the aircraft is on the ground after the flare
+        bool touched_down:1;
     } type_slope_flags;
+
+    // number of checks in a row that found no vertical speed near the ground
+    uint8_t type_slope_touchdown_count;
 
     void type_slope_do_land(const AP_Mission::Mission_Command& cmd, const float relative_altitude);
     void type_slope_verify_abort_landing(const Location &prev_WP_loc, Location &next_WP_loc, bool &throttle_suppressed);
@@ -202,6 +210,7 @@ private:
     void type_slope_setup_landing_glide_slope(const Location &prev_WP_loc, const Location &next_WP_loc, const Location &current_loc, int32_t &target_altitude_offset_cm);
     float type_slope_get_target_airspeed_ms(void);
     void type_slope_check_if_need_to_abort(const AP_FixedWing::Rangefinder_State &rangefinder_state);
+    void type_slope_check_touchdown(float height, float sink_rate, bool rangefinder_state_in_range);
     int32_t type_slope_constrain_roll(const int32_t desired_roll_cd, const int32_t level_roll_limit_cd);
     bool type_slope_request_go_around(void);
     void type_slope_log(void) const;
